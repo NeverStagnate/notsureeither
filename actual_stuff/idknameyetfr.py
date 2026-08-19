@@ -29,9 +29,9 @@ def read_pcap_file(filepath):
         magic_number = file_header[0:4]
 
         if magic_number == b"\xa1\xb2\xc3\xd4":
-            endian = "<"
-        elif magic_number == b"\xd4\xc3\xb2\xa1":
             endian = ">"
+        elif magic_number == b"\xd4\xc3\xb2\xa1":
+            endian = "<"
 
 
         (
@@ -55,14 +55,14 @@ def read_pcap_file(filepath):
             if len(packet_header) == 0:
                 break
             if len(packet_header) < PACKET_HEADER_LEN:
-                print("Truncated")
+                print("Truncated packet header")
                 break
 
             timestamp, timestamp_p, cpl, opl = struct.unpack(endian + "IIII", packet_header)
 
             packet_data = f.read(cpl)
             if len(packet_data) < cpl:
-                print("Truncated")
+                print("Truncated packet data")
                 break
 
             packet_number += 1
