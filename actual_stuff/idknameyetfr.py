@@ -1,5 +1,7 @@
+import argparse
 import struct
 import sys
+
 
 # pcap file header is 24 bytes long
 # bytes
@@ -32,7 +34,8 @@ def read_pcap_file(filepath):
             endian = ">"
         elif magic_number == b"\xd4\xc3\xb2\xa1":
             endian = "<"
-
+        else:
+            raise ValueError(f"Unrecognized magic number: {magic_number.hex()}")
 
         (
             _magic,
@@ -66,20 +69,50 @@ def read_pcap_file(filepath):
                 break
 
             packet_number += 1
-            print(
-                f"Packet #{packet_number:<4} "
-                f"timestamp={timestamp}.{timestamp_p:06d}  "
-                f"captured={cpl:4} bytes  "
-                f"original={opl:4} bytes"
-            )
+            # following function gives the following when iter_packets_from_pcap is called
+            #but unlike return, does not erase the data after called
+            # removes need for global variables which is a no go
+            yield {
+                "number": packet_number,
+                "timestamp": timestamp,
+                "timestamp_p": timestamp_p,
+                "cpl": cpl,
+                "opl": opl,
+                "data": packet_data,
+            }
 
-        print()
-        print(f"{packet_number} packets captured")
+
+def analyze_packet(packet):
+    print(
+        f"Packet #{packet['number']:<4} "
+        f"timestamp={packet['timestamp']}.{packet['timestamp_p']:06d}  "
+        f"captured={packet['cpl']:4} bytes  "
+        f"original={packet['opl']:4} bytes"
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Read and summarize a .pcap file") # displays description when -h or --help is used
+    parser.add_argument("filepath", help="Path to the .pcap file") # makes sure this argument exists
+    parser.add_argument( # creates an optional argument if only the first N packets are needed
+        "-n", "--limit",
+        type=int,
+        default=None,
+        help="Only process the first N packets (default: all)",
+    )
+    args = parser.parse_args()
+
+    packet_count = 0
+    for packet in read_pcap_file(args.filepath):
+        if args.limit is not None and packet_count >= args.limit:
+            print(f"(stopped after --limit {args.limit}; more packets remain in file)")
+            break
+        read_pcap_file(packet)
+        packet_count += 1
+
+    print()
+    print(f"{packet_count} packets shown")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        print("Format: python idknameyetfr.py <path_to_pcap_file>")
-        sys.exit(1)
-
-    read_pcap_file(sys.argv[1])
+    main()
