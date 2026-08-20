@@ -23,6 +23,19 @@ FILE_HEADER_LEN = 24
 # 16-x  | packet data: the data
 PACKET_HEADER_LEN = 16
 
+# ethernet header is 14 bytes long
+# bytes
+# 0-6   | destination MAC: who the frame is addressed to
+# 6-12  | source MAC: who sent the frame
+# 12-14 | ethertype: what protocol comes next (0x0800 = IPv4, 0x0806 = ARP, 0x86DD = IPv6)
+ETHERNET_HEADER_LEN = 14
+
+ETHERTYPES = {
+    0x0800: "IPv4",
+    0x86DD: "IPv6",
+    0x0806: "ARP",
+}
+
 
 def read_pcap_file(filepath):
     with open(filepath, "rb") as f:
@@ -82,12 +95,40 @@ def read_pcap_file(filepath):
             }
 
 
+def format_mac(mac_bytes): # changes b'\x00\x1a\x2b\x3c\x4d\x5e' into '00:1a:2b:3c:4d:5e'
+    hex_str = mac_bytes.hex()
+    pairs = [hex_str[i:i + 2] for i in range(0, len(hex_str), 2)] # initializes list where each element is every 2 char
+    return ":".join(pairs)
+
+
+def analyze_ethernet_frame(data):
+    (
+        dest_mac_raw, 
+        src_mac_raw, 
+        ethertype
+    ) = struct.unpack(">6s6sH", data[:ETHERNET_HEADER_LEN])
+
+    return {
+        "dest_mac": format_mac(dest_mac_raw),
+        "src_mac": format_mac(src_mac_raw),
+        "ethertype": ethertype,
+        "ethertype_name": ETHERTYPES.get(ethertype, f"unknown (0x{ethertype:04x})"),
+        "payload": data[ETHERNET_HEADER_LEN:],
+    }
+
+
 def analyze_packet(packet):
     print(
         f"Packet #{packet['number']:<4} "
         f"timestamp={packet['timestamp']}.{packet['timestamp_p']:06d}  "
         f"captured={packet['cpl']:4} bytes  "
         f"original={packet['opl']:4} bytes"
+    )
+
+    eth = analyze_ethernet_frame(packet["data"])
+    print(
+        f"  Ethernet: {eth['src_mac']} -> {eth['dest_mac']}  "
+        f"type={eth['ethertype_name']}"
     )
 
 
