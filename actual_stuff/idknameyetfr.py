@@ -107,7 +107,7 @@ def main():
         if args.limit is not None and packet_count >= args.limit:
             print(f"(stopped after --limit {args.limit}; more packets remain in file)")
             break
-        read_pcap_file(packet)
+        analyze_packet(packet)
         packet_count += 1
 
     print()
