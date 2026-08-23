@@ -36,6 +36,28 @@ ETHERTYPES = {
     0x0806: "ARP",
 }
 
+# IPv4 Datagram Header can be 20-60 bytes
+# bytes
+# 1     | version (top 4 bits) + header length (bottom 4 bits)
+# 2     | type of service: not used often
+# 3-4   | total length: min 20 bytes, max 65535
+# 5-6   | identification: unique packet id, helps identify fragments of the datagram
+# 7-8   | flags (top 3 bits): respectively - null bit, don't fragment, morefragments; 
+# fragment offset (bottom 13 bits): # of data bytes od head of current fragment
+# 9     | ttl: time to live
+# 10    | protocol: which protocol comes next
+# 11-12 | header checksum: 16 bites to check packet integrity
+# 13-16 | source IP
+# 17-20 | destination IP
+# 20-60 | option: info sich as source route and record route
+IP_HEADER_MIN_LEN = 20
+ 
+IP_PROTOCOLS = {
+    1: "ICMP",
+    6: "TCP",
+    17: "UDP",
+}
+
 
 def read_pcap_file(filepath):
     with open(filepath, "rb") as f:
@@ -117,6 +139,44 @@ def analyze_ethernet_frame(data):
     }
 
 
+def format_ip(ip_bytes):
+    return ".".join(str(i) for i in ip_bytes)
+ 
+
+def parse_ip_header(data):
+    if len(data) < IP_HEADER_MIN_LEN:
+        raise ValueError(f"Truncated ip header")
+
+    (
+        version_ihl, 
+        tos, 
+        total_len, 
+        identification, 
+        flags_frag, 
+        ttl, 
+        protocol, 
+        checksum, 
+        src_ip_raw, 
+        dst_ip_raw 
+    ) = struct.unpack(">BBHHHBBH4s4s", data[:IP_HEADER_MIN_LEN])
+ 
+    version = version_ihl >> 4 # top 4 bits of the byte
+    ihl = version_ihl & 0x0F # bottom 4 bits of the byte
+    header_len = ihl * 4  # bytes to bits
+ 
+    return {
+        "version": version,
+        "header_len": header_len,
+        "total_len": total_len,
+        "ttl": ttl,
+        "protocol": protocol,
+        "protocol_name": IP_PROTOCOLS.get(protocol, f"unknown ({protocol})"),
+        "src_ip": format_ip(src_ip_raw),
+        "dst_ip": format_ip(dst_ip_raw),
+        "payload": data[header_len:], # deals with the "options" part of the header
+    }
+
+
 def analyze_packet(packet):
     print(
         f"Packet #{packet['number']:<4} "
@@ -130,6 +190,14 @@ def analyze_packet(packet):
         f"  Ethernet: {eth['src_mac']} -> {eth['dest_mac']}  "
         f"type={eth['ethertype_name']}"
     )
+
+    if eth["ethertype"] == 0x0800:  # IPv4
+        ip = parse_ip_header(eth["payload"])
+        print(
+            f"  IP: {ip['src_ip']} -> {ip['dst_ip']}  "
+            f"protocol={ip['protocol_name']}  ttl={ip['ttl']}  "
+            f"header_len={ip['header_len']} bytes"
+        )
 
 
 def main():
