@@ -36,6 +36,24 @@ ETHERTYPES = {
     0x0806: "ARP",
 }
 
+# ARP packet: 28 bytes for the common case (Ethernet + IPv4 addresses)
+# bytes
+# 0-1   | hardware type: 1 = Ethernet
+# 2-3   | protocol type: 0x0800 = IPv4 (same values as Ethernet's ethertype)
+# 4     | hardware address length: 6 for MAC addresses
+# 5     | protocol address length: 4 for IPv4 addresses
+# 6-7   | operation: 1 = request ("who has this IP?"), 2 = reply ("it's me")
+# 8-13  | sender MAC
+# 14-17 | sender IP
+# 18-23 | target MAC (all zeros in a request, since that's what's being asked for)
+# 24-27 | target IP
+ARP_PACKET_LEN = 28
+
+ARP_OPERATIONS = {
+    1: "Request",
+    2: "Reply",
+}
+
 # IPv4 Datagram Header can be 20-60 bytes
 # bytes
 # 0     | version (top 4 bits) + header length (bottom 4 bits)
@@ -89,6 +107,23 @@ TCP_FLAG_BITS = {
     "PSH": 0x08,
     "ACK": 0x10,
     "URG": 0x20,
+}
+
+# ICMP header: first 4 bytes always the same shape, everyone shares this part
+# bytes
+# 0     | type: what kind of ICMP message (0=echo reply, 8=echo request, etc)
+# 1     | code: extra information on error message and type
+# 2-3   | checksum
+# 4-7   | extended header
+ICMP_HEADER_MIN_LEN = 8
+
+ICMP_TYPES = {
+    0: "Echo Reply",
+    3: "Destination Unreachable",
+    5: "Redirect Message",
+    8: "Echo Request",
+    11: "Time Exceeded",
+    12: "Parameter problem"
 }
 
 
@@ -172,6 +207,32 @@ def analyze_ethernet_frame(data):
     }
 
 
+def parse_arp_packet(data):
+    if len(data) < ARP_PACKET_LEN:
+        raise ValueError(f"Truncated ARP packet")
+
+    (
+        _hw_type,
+        _proto_type,
+        _hw_addr_len,
+        _proto_addr_len,
+        operation,
+        sender_mac_raw,
+        sender_ip_raw,
+        target_mac_raw,
+        target_ip_raw
+    ) = struct.unpack(">HHBBH6s4s6s4s", data[:ARP_PACKET_LEN])
+
+    return {
+        "operation": operation,
+        "operation_name": ARP_OPERATIONS.get(operation, f"unknown ({operation})"),
+        "sender_mac": format_mac(sender_mac_raw),
+        "sender_ip": format_ip(sender_ip_raw),
+        "target_mac": format_mac(target_mac_raw),
+        "target_ip": format_ip(target_ip_raw),
+    }
+
+
 def format_ip(ip_bytes):
     return ".".join(str(i) for i in ip_bytes)
  
@@ -182,13 +243,13 @@ def parse_ip_header(data):
 
     (
         version_ihl, 
-        tos, 
+        _tos, 
         total_len, 
-        identification, 
-        flags_frag, 
+        _identification, 
+        _flags_frag, 
         ttl, 
         protocol, 
-        checksum, 
+        _checksum, 
         src_ip_raw, 
         dst_ip_raw 
     ) = struct.unpack(">BBHHHBBH4s4s", data[:IP_HEADER_MIN_LEN])
@@ -218,7 +279,7 @@ def parse_udp_header(data):
         src_port, 
         dst_port, 
         length, 
-        checksum
+        _checksum
     ) = struct.unpack(">HHHH", data[:UDP_HEADER_LEN])
  
     return {
@@ -226,6 +287,28 @@ def parse_udp_header(data):
         "dst_port": dst_port,
         "length": length,
         "payload": data[UDP_HEADER_LEN:],
+    }
+
+
+def parse_icmp_header(data):
+    if len(data) < ICMP_HEADER_MIN_LEN:
+        raise ValueError(f"Truncated ICMP header")
+
+    (
+        icmp_type,
+        code,
+        _checksum,
+        identifier,
+        sequence
+    ) = struct.unpack(">BBHHH", data[:ICMP_HEADER_MIN_LEN])
+
+    return {
+        "type": icmp_type,
+        "type_name": ICMP_TYPES.get(icmp_type, f"unknown ({icmp_type})"),
+        "code": code,
+        "identifier": identifier,
+        "sequence": sequence,
+        "payload": data[ICMP_HEADER_MIN_LEN:],
     }
 
 
@@ -240,9 +323,9 @@ def parse_tcp_header(data):
         ack_num, 
         data_offset_reserved, 
         flags_byte, 
-        window, 
-        checksum, 
-        urgent_ptr
+        _window, 
+        _checksum, 
+        _urgent_ptr
     ) = struct.unpack(">HHIIBBHHH", data[:TCP_HEADER_MIN_LEN])
  
     data_offset = data_offset_reserved >> 4
@@ -307,6 +390,19 @@ def analyze_packet(packet):
                 f"  UDP: port {udp['src_port']} -> {udp['dst_port']}  "
                 f"length={udp['length']}"
             )
+        elif ip["protocol"] == 1:  # ICMP
+            icmp = parse_icmp_header(ip["payload"])
+            print(
+                f"  ICMP: {icmp['type_name']} (type={icmp['type']}, code={icmp['code']})  "
+                f"id={icmp['identifier']}  seq={icmp['sequence']}"
+            )
+    elif eth["ethertype"] == 0x0806:  # ARP
+        arp = parse_arp_packet(eth["payload"])
+        print(
+            f"  ARP: {arp['operation_name']}  "
+            f"{arp['sender_ip']} ({arp['sender_mac']}) -> "
+            f"{arp['target_ip']} ({arp['target_mac']})"
+        )
 
 
 def main():
