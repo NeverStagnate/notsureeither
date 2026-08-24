@@ -5,29 +5,29 @@ import sys
 
 # pcap file header is 24 bytes long
 # bytes
-# 1-4   | magic number: can be either 0xA1B2C3D4 (seconds and microseconds) or 0xA1B23C4D (seconds and nanoseconds)
-# 4-6   | major version: x as in version x.4 if version is 2.4
-# 6-8   | minor version: x as in version 2.x if version is 2.4
-# 8-12  | reserved1: should be filled with 0 by pcap writers
-# 12-16 | reserved2: should be filled with 0 by pcap writers
-# 16-20 | snaplen: indicates max # of octets captured in each packet. wil not capture anything past this length in the file.
-# 20-24 | linktype: changes how the packet bytes would be interpreted
+# 0-3   | magic number: can be either 0xA1B2C3D4 (seconds and microseconds) or 0xA1B23C4D (seconds and nanoseconds)
+# 4-5   | major version: x as in version x.4 if version is 2.4
+# 6-7   | minor version: x as in version 2.x if version is 2.4
+# 8-11  | reserved1: should be filled with 0 by pcap writers
+# 12-15 | reserved2: should be filled with 0 by pcap writers
+# 16-19 | snaplen: indicates max # of octets captured in each packet. wil not capture anything past this length in the file.
+# 20-23 | linktype: changes how the packet bytes would be interpreted
 FILE_HEADER_LEN = 24
 
 # packet record
 # bytes
-# 1-4   | timestamp: seconds
-# 5-8   | timestamp: either micro or nano seconds (determined by magic number in pcap file header)
-# 8-12  | captured packet length: how many bytes captured from packet
-# 12-16 | original packet length: the length of the packet when sent
+# 0-3   | timestamp: seconds
+# 4-7   | timestamp: either micro or nano seconds (determined by magic number in pcap file header)
+# 8-11  | captured packet length: how many bytes captured from packet
+# 12-15 | original packet length: the length of the packet when sent
 # 16-x  | packet data: the data
 PACKET_HEADER_LEN = 16
 
 # ethernet header is 14 bytes long
 # bytes
-# 0-6   | destination MAC: who the frame is addressed to
-# 6-12  | source MAC: who sent the frame
-# 12-14 | ethertype: what protocol comes next (0x0800 = IPv4, 0x0806 = ARP, 0x86DD = IPv6)
+# 0-5   | destination MAC: who the frame is addressed to
+# 6-11  | source MAC: who sent the frame
+# 12-13 | ethertype: what protocol comes next (0x0800 = IPv4, 0x0806 = ARP, 0x86DD = IPv6)
 ETHERNET_HEADER_LEN = 14
 
 ETHERTYPES = {
@@ -38,24 +38,57 @@ ETHERTYPES = {
 
 # IPv4 Datagram Header can be 20-60 bytes
 # bytes
-# 1     | version (top 4 bits) + header length (bottom 4 bits)
-# 2     | type of service: not used often
-# 3-4   | total length: min 20 bytes, max 65535
-# 5-6   | identification: unique packet id, helps identify fragments of the datagram
-# 7-8   | flags (top 3 bits): respectively - null bit, don't fragment, morefragments; 
+# 0     | version (top 4 bits) + header length (bottom 4 bits)
+# 1     | type of service: not used often
+# 2-3   | total length: min 20 bytes, max 65535
+# 4-5   | identification: unique packet id, helps identify fragments of the datagram
+# 6-7   | flags (top 3 bits): respectively - null bit, don't fragment, morefragments; 
 # fragment offset (bottom 13 bits): # of data bytes od head of current fragment
-# 9     | ttl: time to live
-# 10    | protocol: which protocol comes next
-# 11-12 | header checksum: 16 bites to check packet integrity
-# 13-16 | source IP
-# 17-20 | destination IP
-# 20-60 | option: info sich as source route and record route
+# 8     | ttl: time to live
+# 9     | protocol: which protocol comes next
+# 10-11 | header checksum: 16 bites to check packet integrity
+# 12-15 | source IP
+# 16-19 | destination IP
+# 19-59 | option: info sich as source route and record route
 IP_HEADER_MIN_LEN = 20
  
 IP_PROTOCOLS = {
     1: "ICMP",
     6: "TCP",
     17: "UDP",
+}
+
+# UDP header is 8 bytes
+# bytes
+# 0-1   | source port #
+# 2-3   | destination port #
+# 4-5   | total length of the datagram
+# 6-7   | checksum - to check for errors (optional in IPv4, mandatory in IPv6)
+UDP_HEADER_LEN = 8
+
+# TCP header can be 20-60 bytes
+# bytes
+# 0-2   | source port #
+# 2-4   | destination port #
+# 4-8   | sequence number: for byte reassembly
+# 8-12  | acknowledgment number: acknowledges up to which byte the data has been fully received
+# 12    | data offset (top 4 bits) + reserved (bottom 4 bits which continue to eat the top 2 bits of byte 13)
+# 13    | flags: one bit each for URG, ACK, PSH, RST, SYN, FIN (bottom 6 bits used)
+# 14-16 | window size: size of the data sent, not including header
+# 16-18 | checksum: for error control, mandatory
+# 18-20 | urgent pointer: valid only if URG flag is set. points to data that is urgently required
+# 21-59 | options
+TCP_HEADER_MIN_LEN = 20
+ 
+# bit positions of each flag within the flags byte, from the TCP spec.
+# e.g. SYN is bit 1 (value 0x02), ACK is bit 4 (value 0x10)
+TCP_FLAG_BITS = {
+    "FIN": 0x01,
+    "SYN": 0x02,
+    "RST": 0x04,
+    "PSH": 0x08,
+    "ACK": 0x10,
+    "URG": 0x20,
 }
 
 
@@ -177,6 +210,68 @@ def parse_ip_header(data):
     }
 
 
+def parse_udp_header(data):
+    if len(data) < UDP_HEADER_LEN:
+        raise ValueError(f"Truncated UDP header")
+ 
+    (
+        src_port, 
+        dst_port, 
+        length, 
+        checksum
+    ) = struct.unpack(">HHHH", data[:UDP_HEADER_LEN])
+ 
+    return {
+        "src_port": src_port,
+        "dst_port": dst_port,
+        "length": length,
+        "payload": data[UDP_HEADER_LEN:],
+    }
+
+
+def parse_tcp_header(data):
+    if len(data) < TCP_HEADER_MIN_LEN:
+        raise ValueError(f"Truncated TCP header")
+ 
+    (
+        src_port, 
+        dst_port, 
+        seq_num, 
+        ack_num, 
+        data_offset_reserved, 
+        flags_byte, 
+        window, 
+        checksum, 
+        urgent_ptr
+    ) = struct.unpack(">HHIIBBHHH", data[:TCP_HEADER_MIN_LEN])
+ 
+    data_offset = data_offset_reserved >> 4
+    header_len = data_offset * 4 # bytes to bits
+ 
+    flags = {}
+    for name, bit in TCP_FLAG_BITS.items():
+        if flags_byte & bit:
+            flags[name] = True
+        else:
+            flags[name] = False
+ 
+    flags_set = []
+    for name, is_set in flags.items():
+        if is_set:
+            flags_set.append(name)
+
+    return {
+        "src_port": src_port,
+        "dst_port": dst_port,
+        "seq_num": seq_num,
+        "ack_num": ack_num,
+        "header_len": header_len,
+        "flags": flags,
+        "flags_summary": ",".join(flags_set),
+        "payload": data[header_len:],
+    }
+
+
 def analyze_packet(packet):
     print(
         f"Packet #{packet['number']:<4} "
@@ -198,6 +293,20 @@ def analyze_packet(packet):
             f"protocol={ip['protocol_name']}  ttl={ip['ttl']}  "
             f"header_len={ip['header_len']} bytes"
         )
+
+        if ip["protocol"] == 6:  # TCP
+            tcp = parse_tcp_header(ip["payload"])
+            print(
+                f"  TCP: port {tcp['src_port']} -> {tcp['dst_port']}  "
+                f"flags=[{tcp['flags_summary']}]  "
+                f"seq={tcp['seq_num']}  ack={tcp['ack_num']}"
+            )
+        elif ip["protocol"] == 17:  # UDP
+            udp = parse_udp_header(ip["payload"])
+            print(
+                f"  UDP: port {udp['src_port']} -> {udp['dst_port']}  "
+                f"length={udp['length']}"
+            )
 
 
 def main():
