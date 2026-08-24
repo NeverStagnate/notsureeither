@@ -91,6 +91,16 @@ TCP_FLAG_BITS = {
     "URG": 0x20,
 }
 
+DHCP_TYPES = {
+    1: "Discover",
+    2: "Offer",
+    3: "Request",
+    5: "ACK",
+    6: "NAK",
+    7: "Release",
+    8: "Inform",
+}
+
 
 def read_pcap_file(filepath):
     with open(filepath, "rb") as f:
@@ -271,6 +281,68 @@ def parse_tcp_header(data):
         "payload": data[header_len:],
     }
 
+def parse_bootp(data):
+    if len(data) < 236:
+        raise ValueError("Payload too short for BOOTP")
+    
+    (
+        op,
+        htype,
+        hlen,
+        hops,
+        xid,
+        secs,
+        flags,
+        ciaddr,
+        yiaddr,
+        siaddr,
+        giaddr,
+        chaddr,
+        sname,
+        file
+    ) = struct.unpack("!BBBBIHHIIII16s64s128s", data[:236])
+
+    return {
+        "op": op,
+        "htype": htype,
+        "hlen": hlen,
+        "hops": hops,
+        "xid": xid,
+        "secs": secs,
+        "flags": flags,
+        "ciaddr": ciaddr,
+        "yiaddr": yiaddr,
+        "siaddr": siaddr,
+        "giaddr": giaddr,
+        "chaddr": chaddr,
+        "sname": sname,
+        "file": file,
+        "dhcp_options": data[236:]
+    }
+
+def parse_dhcp_options(opts):
+    if opts[:4] != b"\x63\x82\x53\x63":
+        return {}
+
+    i, parsed = 4, {}
+    while i < len(opts):
+        opt_type = opts[i]
+        if opt_type == 255:
+            break
+        length = opts[i + 1]
+        value = opts[i + 2: i + 2: length]
+        parsed[opt_type] = value
+        i += 2 + length
+    return parsed
+
+def analyze_dhcp(packet):
+    fields = parse_bootp(packet)
+    opts = parse_dhcp_options(fields["dhcp_options"])
+    msg_type = opts.get(53, b"\x00")[0]
+    print("DHCP", DHCP_TYPES.get(msg_type, msg_type))
+    print("Client MAC:", format_mac(fields["chaddr"]))
+    print("Transaction ID:", hex(fields["xid"]))
+
 
 def analyze_packet(packet):
     print(
@@ -303,10 +375,14 @@ def analyze_packet(packet):
             )
         elif ip["protocol"] == 17:  # UDP
             udp = parse_udp_header(ip["payload"])
+
             print(
                 f"  UDP: port {udp['src_port']} -> {udp['dst_port']}  "
                 f"length={udp['length']}"
-            )
+                )
+
+            if (udp['src_port'], udp['dst_port']) in [(68, 67), (67, 68)]:  # DHCP
+                analyze_dhcp(udp['payload'])
 
 
 def main():
