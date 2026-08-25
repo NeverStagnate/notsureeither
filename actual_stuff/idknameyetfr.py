@@ -346,6 +346,7 @@ def parse_bootp(data):
         "file": file,
         "dhcp_options": data[236:]
     }
+    
 def parse_dhcp_options(opts):
     # DHCP options come after the BootP header and help to make additional configurations to the DHCP request
     # The options must start with the magic numbers 63 82 53 63 to work
