@@ -91,6 +91,7 @@ TCP_FLAG_BITS = {
     "URG": 0x20,
 }
 
+# 
 DHCP_TYPES = {
     1: "Discover",
     2: "Offer",
@@ -319,7 +320,6 @@ def parse_bootp(data):
         "file": file,
         "dhcp_options": data[236:]
     }
-
 def parse_dhcp_options(opts):
     if opts[:4] != b"\x63\x82\x53\x63":
         return {}
@@ -327,12 +327,21 @@ def parse_dhcp_options(opts):
     i, parsed = 4, {}
     while i < len(opts):
         opt_type = opts[i]
+
+        # Skip padding (0)
+        if opt_type == 0:
+            i += 1
+            continue
+
+        # break out of loop if finished (255)
         if opt_type == 255:
             break
-        length = opts[i + 1]
-        value = opts[i + 2: i + 2: length]
+
+        length = opts[i+1]
+        value = opts[i+2:i+2+length]
         parsed[opt_type] = value
         i += 2 + length
+
     return parsed
 
 def analyze_dhcp(packet):
@@ -406,6 +415,7 @@ def main():
 
     print()
     print(f"{packet_count} packets shown")
+    
 
 
 if __name__ == "__main__":
