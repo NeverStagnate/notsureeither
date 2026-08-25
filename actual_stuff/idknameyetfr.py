@@ -126,6 +126,29 @@ ICMP_TYPES = {
     12: "Parameter problem"
 }
 
+# DNS header is 12 bytes
+# bytes
+# 0-1   | ID: matches a response back to its quesry
+# 2-3   | flags: several fields packed into 16 bits
+# 4-5   | QDCOUNT: number of questions
+# 6-7   | ANCOUNT: number of answers
+# 8-9   | NSCOUNT: number of authority records
+# 10-11 | ARCOUNT: number of additional records
+#
+# payload has variable qestion and answer amounts based on header
+DNS_HEADER_LEN = 12
+
+DNS_TYPES = {
+    1: "A",       # IPv4 address
+    2: "NS",      # name server
+    5: "CNAME",   # alias
+    6: "SOA",     # start of authority
+    12: "PTR",    # reverse lookup
+    15: "MX",     # mail server
+    16: "TXT",    # arbitrary text
+    28: "AAAA",   # IPv6 address
+}
+
 
 def read_pcap_file(filepath):
     with open(filepath, "rb") as f:
@@ -312,6 +335,122 @@ def parse_icmp_header(data):
     }
 
 
+def parse_dns_name(message, offset):
+    # important note
+    # DNS does not store domain as a normal string
+    # ex. google.com is not 'google.com' but 06 google 03 com 00
+    # number says the next [blank] characters are part of the name
+    labels = []
+
+    while True:
+        length = message[offset]
+
+        if length == 0: # the 0 means 0 characters are next, basically the end
+            offset += 1 # makes sure that offset is incremented to the section after the name instead of stopping at 00
+            break
+
+        elif (length & 0xC0) == 0xC0: # DNS has a rule: if the first 2 bits are 1's then its not a length, it's a pointer
+            pointer_bytes = message[offset:offset + 2] # the next 2 characters represent the location where the next characters are
+            pointer = struct.unpack(">H", pointer_bytes)[0] # gets an integer out of the bytes 
+            pointer_offset = pointer & 0x3FFF # gets rid of the first 2 bytes to get the actual offset
+
+            pointed_name, _pointed_end = parse_dns_name(message, pointer_offset)
+            labels.append(pointed_name)
+
+            offset += 2 # hops past this pointer to continue on
+            break
+        else: # the regular case
+            label_bytes = message[offset + 1: offset + 1 + length]
+            labels.append(label_bytes.decode("ascii", errors="replace"))
+            offset += 1 + length
+
+    return ".".join(labels), offset
+
+
+def parse_dns_question(message, offset):
+    name, offset = parse_dns_name(message, offset)
+    qtype, _qclass = struct.unpack(">HH", message[offset:offset + 4])
+    offset += 4
+
+    return {
+        "name": name,
+        "type": qtype,
+        "type_name": DNS_TYPES.get(qtype, f"unknown ({qtype})"),
+    }, offset
+
+
+def parse_dns_answer(message, offset):
+    name, offset = parse_dns_name(message, offset)
+
+    (
+        rtype, 
+        _rclass, 
+        ttl, 
+        rdlength
+    ) = struct.unpack(">HHIH", message[offset:offset + 10])
+    offset += 10
+
+    rdata_raw = message[offset:offset + rdlength]
+
+    # IMPORTANT!!!!!!!! ONLY COMMON CASES HERE
+    if rtype == 1 and rdlength == 4:  # A
+        rdata = format_ip(rdata_raw) # IPv4
+    elif rtype == 28 and rdlength == 16:  # AAAA
+        rdata = ":".join(rdata_raw.hex()[i:i + 4] for i in range(0, 32, 4)) # IPv6 Note: use IPv6 format for eventual implementation
+    elif rtype == 5:
+        rdata, _cname_end = parse_dns_name(message, offset)
+    else:
+        rdata = rdata_raw.hex()
+
+    offset += rdlength
+
+    return {
+        "name": name,
+        "type": rtype,
+        "type_name": DNS_TYPES.get(rtype, f"unknown ({rtype})"),
+        "ttl": ttl,
+        "rdata": rdata,
+    }, offset
+
+
+def parse_dns_message(data):
+    if len(data) < DNS_HEADER_LEN:
+        raise ValueError(f"Truncated DNS message")
+
+    (
+        dns_id,
+        flags,
+        qdcount,
+        ancount,
+        _nscount,
+        _arcount
+    ) = struct.unpack(">HHHHHH", data[:DNS_HEADER_LEN])
+
+    qr = (flags >> 15) & 0x1        # checks the first bit if its a query (0) or response (1)
+    _opcode = (flags >> 11) & 0xF
+    rcode = flags & 0xF             # if this is 0, there is no error
+
+    offset = DNS_HEADER_LEN
+
+    questions = []
+    for i in range(qdcount):
+        question, offset = parse_dns_question(data, offset)
+        questions.append(question)
+
+    answers = []
+    for i in range(ancount):
+        answer, offset = parse_dns_answer(data, offset)
+        answers.append(answer)
+
+    return {
+        "id": dns_id,
+        "is_response": bool(qr),
+        "rcode": rcode,
+        "questions": questions,
+        "answers": answers,
+    }
+
+
 def parse_tcp_header(data):
     if len(data) < TCP_HEADER_MIN_LEN:
         raise ValueError(f"Truncated TCP header")
@@ -390,12 +529,23 @@ def analyze_packet(packet):
                 f"  UDP: port {udp['src_port']} -> {udp['dst_port']}  "
                 f"length={udp['length']}"
             )
+
+            if udp["src_port"] == 53 or udp["dst_port"] == 53: # DNS
+                dns = parse_dns_message(udp["payload"])
+                direction = "Response" if dns["is_response"] else "Query"
+                print(f"  DNS: {direction}  id={dns['id']}  rcode={dns['rcode']}")
+                for q in dns["questions"]:
+                    print(f"    Q: {q['name']} (type={q['type_name']})")
+                for a in dns["answers"]:
+                    print(f"    A: {a['name']} -> {a['rdata']} (type={a['type_name']}, ttl={a['ttl']})")
+
         elif ip["protocol"] == 1:  # ICMP
             icmp = parse_icmp_header(ip["payload"])
             print(
                 f"  ICMP: {icmp['type_name']} (type={icmp['type']}, code={icmp['code']})  "
                 f"id={icmp['identifier']}  seq={icmp['sequence']}"
             )
+
     elif eth["ethertype"] == 0x0806:  # ARP
         arp = parse_arp_packet(eth["payload"])
         print(
