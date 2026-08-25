@@ -5,29 +5,29 @@ import sys
 
 # pcap file header is 24 bytes long
 # bytes
-# 0-3   | magic number: can be either 0xA1B2C3D4 (seconds and microseconds) or 0xA1B23C4D (seconds and nanoseconds)
-# 4-5   | major version: x as in version x.4 if version is 2.4
-# 6-7   | minor version: x as in version 2.x if version is 2.4
-# 8-11  | reserved1: should be filled with 0 by pcap writers
-# 12-15 | reserved2: should be filled with 0 by pcap writers
-# 16-19 | snaplen: indicates max # of octets captured in each packet. wil not capture anything past this length in the file.
-# 20-23 | linktype: changes how the packet bytes would be interpreted
+# 0-3     | magic number: can be either 0xA1B2C3D4 (seconds and microseconds) or 0xA1B23C4D (seconds and nanoseconds)
+# 4-5     | major version: x as in version x.4 if version is 2.4
+# 6-7     | minor version: x as in version 2.x if version is 2.4
+# 8-11    | reserved1: should be filled with 0 by pcap writers
+# 12-15   | reserved2: should be filled with 0 by pcap writers
+# 16-19   | snaplen: indicates max # of octets captured in each packet. wil not capture anything past this length in the file.
+# 20-23   | linktype: changes how the packet bytes would be interpreted
 FILE_HEADER_LEN = 24
 
 # packet record
 # bytes
-# 0-3   | timestamp: seconds
-# 4-7   | timestamp: either micro or nano seconds (determined by magic number in pcap file header)
-# 8-11  | captured packet length: how many bytes captured from packet
-# 12-15 | original packet length: the length of the packet when sent
-# 16-x  | packet data: the data
+# 0-3     | timestamp: seconds
+# 4-7     | timestamp: either micro or nano seconds (determined by magic number in pcap file header)
+# 8-11    | captured packet length: how many bytes captured from packet
+# 12-15   | original packet length: the length of the packet when sent
+# 16-x    | packet data: the data
 PACKET_HEADER_LEN = 16
 
 # ethernet header is 14 bytes long
 # bytes
-# 0-5   | destination MAC: who the frame is addressed to
-# 6-11  | source MAC: who sent the frame
-# 12-13 | ethertype: what protocol comes next (0x0800 = IPv4, 0x0806 = ARP, 0x86DD = IPv6)
+# 0-5     | destination MAC: who the frame is addressed to
+# 6-11    | source MAC: who sent the frame
+# 12-13   | ethertype: what protocol comes next (0x0800 = IPv4, 0x0806 = ARP, 0x86DD = IPv6)
 ETHERNET_HEADER_LEN = 14
 
 ETHERTYPES = {
@@ -38,15 +38,15 @@ ETHERTYPES = {
 
 # ARP packet: 28 bytes for the common case (Ethernet + IPv4 addresses)
 # bytes
-# 0-1   | hardware type: 1 = Ethernet
-# 2-3   | protocol type: 0x0800 = IPv4 (same values as Ethernet's ethertype)
-# 4     | hardware address length: 6 for MAC addresses
-# 5     | protocol address length: 4 for IPv4 addresses
-# 6-7   | operation: 1 = request ("who has this IP?"), 2 = reply ("it's me")
-# 8-13  | sender MAC
-# 14-17 | sender IP
-# 18-23 | target MAC (all zeros in a request, since that's what's being asked for)
-# 24-27 | target IP
+# 0-1     | hardware type: 1 = Ethernet
+# 2-3     | protocol type: 0x0800 = IPv4 (same values as Ethernet's ethertype)
+# 4       | hardware address length: 6 for MAC addresses
+# 5       | protocol address length: 4 for IPv4 addresses
+# 6-7     | operation: 1 = request ("who has this IP?"), 2 = reply ("it's me")
+# 8-13    | sender MAC
+# 14-17   | sender IP
+# 18-23   | target MAC (all zeros in a request, since that's what's being asked for)
+# 24-27   | target IP
 ARP_PACKET_LEN = 28
 
 ARP_OPERATIONS = {
@@ -56,18 +56,18 @@ ARP_OPERATIONS = {
 
 # IPv4 Datagram Header can be 20-60 bytes
 # bytes
-# 0     | version (top 4 bits) + header length (bottom 4 bits)
-# 1     | type of service: not used often
-# 2-3   | total length: min 20 bytes, max 65535
-# 4-5   | identification: unique packet id, helps identify fragments of the datagram
-# 6-7   | flags (top 3 bits): respectively - null bit, don't fragment, morefragments; 
+# 0       | version (top 4 bits) + header length (bottom 4 bits)
+# 1       | type of service: not used often
+# 2-3     | total length: min 20 bytes, max 65535
+# 4-5     | identification: unique packet id, helps identify fragments of the datagram
+# 6-7     | flags (top 3 bits): respectively - null bit, don't fragment, morefragments; 
 # fragment offset (bottom 13 bits): # of data bytes od head of current fragment
-# 8     | ttl: time to live
-# 9     | protocol: which protocol comes next
-# 10-11 | header checksum: 16 bites to check packet integrity
-# 12-15 | source IP
-# 16-19 | destination IP
-# 19-59 | option: info sich as source route and record route
+# 8       | ttl: time to live
+# 9       | protocol: which protocol comes next
+# 10-11   | header checksum: 16 bites to check packet integrity
+# 12-15   | source IP
+# 16-19   | destination IP
+# 19-59   | option: info sich as source route and record route
 IP_HEADER_MIN_LEN = 20
  
 IP_PROTOCOLS = {
@@ -78,24 +78,24 @@ IP_PROTOCOLS = {
 
 # UDP header is 8 bytes
 # bytes
-# 0-1   | source port #
-# 2-3   | destination port #
-# 4-5   | total length of the datagram
-# 6-7   | checksum - to check for errors (optional in IPv4, mandatory in IPv6)
+# 0-1     | source port #
+# 2-3     | destination port #
+# 4-5     | total length of the datagram
+# 6-7     | checksum - to check for errors (optional in IPv4, mandatory in IPv6)
 UDP_HEADER_LEN = 8
 
 # TCP header can be 20-60 bytes
 # bytes
-# 0-2   | source port #
-# 2-4   | destination port #
-# 4-8   | sequence number: for byte reassembly
-# 8-12  | acknowledgment number: acknowledges up to which byte the data has been fully received
-# 12    | data offset (top 4 bits) + reserved (bottom 4 bits which continue to eat the top 2 bits of byte 13)
-# 13    | flags: one bit each for URG, ACK, PSH, RST, SYN, FIN (bottom 6 bits used)
-# 14-16 | window size: size of the data sent, not including header
-# 16-18 | checksum: for error control, mandatory
-# 18-20 | urgent pointer: valid only if URG flag is set. points to data that is urgently required
-# 21-59 | options
+# 0-2     | source port #
+# 2-4     | destination port #
+# 4-8     | sequence number: for byte reassembly
+# 8-12    | acknowledgment number: acknowledges up to which byte the data has been fully received
+# 12      | data offset (top 4 bits) + reserved (bottom 4 bits which continue to eat the top 2 bits of byte 13)
+# 13      | flags: one bit each for URG, ACK, PSH, RST, SYN, FIN (bottom 6 bits used)
+# 14-16   | window size: size of the data sent, not including header
+# 16-18   | checksum: for error control, mandatory
+# 18-20   | urgent pointer: valid only if URG flag is set. points to data that is urgently required
+# 21-59   | options
 TCP_HEADER_MIN_LEN = 20
  
 # bit positions of each flag within the flags byte, from the TCP spec.
@@ -111,10 +111,10 @@ TCP_FLAG_BITS = {
 
 # ICMP header: first 4 bytes always the same shape, everyone shares this part
 # bytes
-# 0     | type: what kind of ICMP message (0=echo reply, 8=echo request, etc)
-# 1     | code: extra information on error message and type
-# 2-3   | checksum
-# 4-7   | extended header
+# 0       | type: what kind of ICMP message (0=echo reply, 8=echo request, etc)
+# 1       | code: extra information on error message and type
+# 2-3     | checksum
+# 4-7     | extended header
 ICMP_HEADER_MIN_LEN = 8
 
 ICMP_TYPES = {
@@ -128,14 +128,14 @@ ICMP_TYPES = {
 
 # DNS header is 12 bytes
 # bytes
-# 0-1   | ID: matches a response back to its quesry
-# 2-3   | flags: several fields packed into 16 bits
-# 4-5   | QDCOUNT: number of questions
-# 6-7   | ANCOUNT: number of answers
-# 8-9   | NSCOUNT: number of authority records
-# 10-11 | ARCOUNT: number of additional records
+# 0-1     | ID: matches a response back to its quesry
+# 2-3     | flags: several fields packed into 16 bits
+# 4-5     | QDCOUNT: number of questions
+# 6-7     | ANCOUNT: number of answers
+# 8-9     | NSCOUNT: number of authority records
+# 10-11   | ARCOUNT: number of additional records
 #
-# payload has variable qestion and answer amounts based on header
+# payload has variable question and answer amounts based on header
 DNS_HEADER_LEN = 12
 
 DNS_TYPES = {
@@ -149,6 +149,72 @@ DNS_TYPES = {
     28: "AAAA",   # IPv6 address
 }
 
+# A BootP packet contains a 236-byte header and the additional DHCP options after the header
+# BootP packet bytes:
+# 0       | Operation Code (op): 1 = request, 2 = reply
+# 1       | Hardware Type (htype): 1 = Ethernet
+# 2       | Hardware Address Length (hlen): 6 for MAC addresses
+# 3       | Relay Hops (hops): usually 0
+# 4-7     | Transaction ID (xid): A random number to match requests with responses
+# 8-9     | Seconds (secs): the number of seconds since the client requested an IP (usually 0)
+# 10-11   | Broadcast flags (flags): 0x0000 means client can receive unicast replies, 0x8000 means client wants broadcast replies
+# 12-15   | Client IP Address (ciaddr): this is the IP address for the device when renewing an IP; this is 0.0.0.0 for an initial DHCP request
+# 16-19   | Your IP Address (yiaddr): this is the IP address assigned to the requesting device (0.0.0.0 in request packets)
+# 20-23   | Server IP Address (siaddr): The BootP server's or sometimes the DHCP server's IP; usually 0.0.0.0
+# 24-27   | Relay Agent IP Address (giaddr): IP address of intermediate devices; usually 0.0.0.0 due to 0 hops
+# 28-43   | Client Hardware Address (chaddr): Contains the hardware address of the client plus zero bytes for padding
+# 44-107  | Optional Server Hostname (sname): Name of the BootP server; usually not used anymore by DHCP servers
+# 108-235 | Boot File Name (file): Name of the BootP file; typically not used anymore by DHCP servers
+# 236+    | DHCP options
+BOOTP_HEADER_MIN_LEN = 236
+
+# There are different types of DHCP types
+# Discover: Used when a device first obtains an IP address (broadcast)
+# Offer: Used when a server responds to a Discover with an available IP address along with DNS, a default gateway, a lease time, etc. (usually broadcasted)
+# Request: A request can be used to accept an Offer, renew a current IP, or rebind to a different server if the original one doesn't respond
+# Decline: This is used when a client detects that an offered IP is already in use (very rarely used)
+# ACK (Acknowledge): This is for when the server confirms the Request
+# NAK (Not Acknowledged): This is for if the client requests or tries to renew an invalid IP address or if another reason prevents the client from getting an address
+# Release: This is for when a client voluntarily gives up its IP
+# Inform: This is for when a client already has an IP and wants to configure details like DNS, default gateway, etc.
+DHCP_TYPES = {
+    1: "Discover",
+    2: "Offer",
+    3: "Request",
+    4: "Decline",
+    5: "ACK",
+    6: "NAK",
+    7: "Release",
+    8: "Inform"
+}
+
+# DHCP options come after the BootP header and help to make additional configurations to the DHCP request
+# The options must start with the magic numbers 63 82 53 63 to work
+# Each option consists of the option number (1 byte), the value length in bytes (1 byte), and the actual value (specified by the length)
+# Some common options:
+# Option 1  specifies the subnet mask
+# Option 3  specifies the default gateway
+# Option 6  specifies DNS Server addresses
+# Option 50 specifies the requested IP address to renew its current address or request a specfic address
+# Option 51 specifies the length of IP Address lease in seconds
+# Option 53 specifies the message type (Explained above in the DHCP_TYPES object)
+# Option 54 specifies the IP Address of the DHCP Server
+# Option 55 specifies configuration values
+# Option 58 specifies when the client should start renewing its address
+# Option 59 specifies when the client should start rebinding in case the original server is down
+# More options can be found at https://www.cisco.com/c/en/us/td/docs/net_mgmt/prime/network_registrar/11-0/dhcp/guide/DHCP_Guide/DHCP_Guide_appendix_01101.pdf
+DHCP_OPTIONS = {
+    1: "Subnet Mask",
+    3: "Routers on Subnet (Default Gateway)",
+    6: "DNS Servers",
+    50: "DHCP Requested Address", 
+    51: "DHCP Lease Time", 
+    53: "DHCP Message Type",
+    54: "DHCP Server Identifier",
+    55: "DHCP Parameter Request List",
+    58: "DHCP Renewal Time",
+    59: "DHCP Rebinding Time"
+}
 
 def read_pcap_file(filepath):
     with open(filepath, "rb") as f:
@@ -232,7 +298,7 @@ def analyze_ethernet_frame(data):
 
 def parse_arp_packet(data):
     if len(data) < ARP_PACKET_LEN:
-        raise ValueError(f"Truncated ARP packet")
+        raise ValueError("Truncated ARP packet")
 
     (
         _hw_type,
@@ -262,7 +328,7 @@ def format_ip(ip_bytes):
 
 def parse_ip_header(data):
     if len(data) < IP_HEADER_MIN_LEN:
-        raise ValueError(f"Truncated ip header")
+        raise ValueError("Truncated ip header")
 
     (
         version_ihl, 
@@ -296,7 +362,7 @@ def parse_ip_header(data):
 
 def parse_udp_header(data):
     if len(data) < UDP_HEADER_LEN:
-        raise ValueError(f"Truncated UDP header")
+        raise ValueError("Truncated UDP header")
  
     (
         src_port, 
@@ -315,7 +381,7 @@ def parse_udp_header(data):
 
 def parse_icmp_header(data):
     if len(data) < ICMP_HEADER_MIN_LEN:
-        raise ValueError(f"Truncated ICMP header")
+        raise ValueError("Truncated ICMP header")
 
     (
         icmp_type,
@@ -415,7 +481,7 @@ def parse_dns_answer(message, offset):
 
 def parse_dns_message(data):
     if len(data) < DNS_HEADER_LEN:
-        raise ValueError(f"Truncated DNS message")
+        raise ValueError("Truncated DNS message")
 
     (
         dns_id,
@@ -453,7 +519,7 @@ def parse_dns_message(data):
 
 def parse_tcp_header(data):
     if len(data) < TCP_HEADER_MIN_LEN:
-        raise ValueError(f"Truncated TCP header")
+        raise ValueError("Truncated TCP header")
  
     (
         src_port, 
@@ -493,6 +559,96 @@ def parse_tcp_header(data):
         "payload": data[header_len:],
     }
 
+def parse_bootp(data):
+    if len(data) < BOOTP_HEADER_MIN_LEN:
+        raise ValueError("Payload too short for BOOTP")
+    
+    (
+        op,
+        htype,
+        hlen,
+        hops,
+        xid,
+        secs,
+        flags,
+        ciaddr,
+        yiaddr,
+        siaddr,
+        giaddr,
+        chaddr,
+        sname,
+        file
+    ) = struct.unpack("!BBBBIHHIIII16s64s128s", data[:236])
+
+    return {
+        "op": op,
+        "htype": htype,
+        "hlen": hlen,
+        "hops": hops,
+        "xid": xid,
+        "secs": secs,
+        "flags": flags,
+        "ciaddr": ciaddr,
+        "yiaddr": yiaddr,
+        "siaddr": siaddr,
+        "giaddr": giaddr,
+        "chaddr": chaddr,
+        "sname": sname,
+        "file": file,
+        "dhcp_options": data[236:]
+    }
+    
+def parse_dhcp_options(opts):
+    if opts[:4] != b"\x63\x82\x53\x63":
+        return {}
+
+    i, parsed = 4, {}
+    while i < len(opts):
+        opt_type = opts[i]
+
+        # Skip padding (0)
+        if opt_type == 0:
+            i += 1
+            continue
+
+        # break out of loop if finished (255)
+        if opt_type == 255:
+            break
+
+        length = opts[i+1]
+        value = opts[i+2:i+2+length]
+        parsed[opt_type] = value
+        i += 2 + length
+    return {option_number: parsed[option_number] for option_number in sorted(parsed.keys())} # return options sorted by number in ascending order
+
+def format_dhcp_options(option_number, option_value):
+    option_name = DHCP_OPTIONS.get(option_number, '')
+    if not option_name:
+        print(f"    Option {option_number} is not available here.")
+        return
+    output = None
+    if option_number in (1, 3, 6, 50, 54): # output is an address or list of addresses
+        output = []
+        for i in range(0, len(option_value), 4):
+            output.append(format_ip(option_value[i:i+4]))
+    elif option_number == 53: # output is DHCP message type
+        output = DHCP_TYPES[option_value[0]]
+    elif option_number in (51, 58, 59): # output is a time
+        output = int.from_bytes(option_value, "big")
+    elif option_number == 55: # output is a list of ints
+        output = [option_value[i] for i in range(len(option_value))]    
+    print(f"    {option_number} ({option_name}): {output}")
+
+def analyze_dhcp(packet):
+    fields = parse_bootp(packet)
+    opts = parse_dhcp_options(fields["dhcp_options"])
+    print("  Client MAC:", format_mac(fields["chaddr"]))
+    print("  Transaction ID:", hex(fields["xid"]))
+    print("  DHCP Options: \n    Some options may not be available for display. \n", 
+    "   Visit https://www.cisco.com/c/en/us/td/docs/net_mgmt/prime/network_registrar/11-0/dhcp/guide/DHCP_Guide/DHCP_Guide_appendix_01101.pdf for more information.")
+    for option_number, option_value in opts.items():
+        format_dhcp_options(option_number, option_value)
+
 
 def analyze_packet(packet):
     print(
@@ -530,7 +686,7 @@ def analyze_packet(packet):
                 f"length={udp['length']}"
             )
 
-            if udp["src_port"] == 53 or udp["dst_port"] == 53: # DNS
+            if udp["src_port"] == 53 or udp["dst_port"] == 53:  # DNS
                 dns = parse_dns_message(udp["payload"])
                 direction = "Response" if dns["is_response"] else "Query"
                 print(f"  DNS: {direction}  id={dns['id']}  rcode={dns['rcode']}")
@@ -538,6 +694,9 @@ def analyze_packet(packet):
                     print(f"    Q: {q['name']} (type={q['type_name']})")
                 for a in dns["answers"]:
                     print(f"    A: {a['name']} -> {a['rdata']} (type={a['type_name']}, ttl={a['ttl']})")
+
+            if (udp['src_port'], udp['dst_port']) in [(68, 67), (67, 68)]:  # DHCP
+                analyze_dhcp(udp['payload'])
 
         elif ip["protocol"] == 1:  # ICMP
             icmp = parse_icmp_header(ip["payload"])
