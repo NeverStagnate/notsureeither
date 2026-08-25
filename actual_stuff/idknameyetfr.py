@@ -91,11 +91,20 @@ TCP_FLAG_BITS = {
     "URG": 0x20,
 }
 
-# 
+# There are different types of DHCP types
+# Discover: Used when a device first obtains an IP address (broadcast)
+# Offer: Used when a server responds to a Discover with an available IP address along with DNS, a default gateway, a lease time, etc. (usually broadcasted)
+# Request: A request can be used to accept an Offer, renew a current IP, or rebind to a different server if the original one doesn't respond
+# Decline: This is used when a client detects that an offered IP is already in use (very rarely used)
+# ACK (Acknowledge): This is for when the server confirms the Request
+# NAK (Not Acknowledged): This is for if the client requests or tries to renew an invalid IP address or if another reason prevents the client from getting an address
+# Release: This is for when a client voluntarily gives up its IP
+# Inform: This is for when a client already has an IP and wants to configure details like DNS, default gateway, etc.
 DHCP_TYPES = {
     1: "Discover",
     2: "Offer",
     3: "Request",
+    4: "Decline",
     5: "ACK",
     6: "NAK",
     7: "Release",
@@ -283,6 +292,23 @@ def parse_tcp_header(data):
     }
 
 def parse_bootp(data):
+    # A BootP packet contains a 236-byte header and the additional DHCP options after the header
+    # BootP packet bytes:
+    # 0       | Operation Code (op): 1 = request, 2 = reply
+    # 1       | Hardware Type (htype): 1 = Ethernet
+    # 2       | Hardware Address Length (hlen): 6 for MAC addresses
+    # 3       | Relay Hops (hops): usually 0
+    # 4-7     | Transaction ID (xid): A random number to match requests with responses
+    # 8-9     | Seconds (secs): the number of seconds since the client requested an IP (usually 0)
+    # 10-11   | Broadcast flags (flags): 0x0000 means client can receive unicast replies, 0x8000 means client wants broadcast replies
+    # 12-15   | Client IP Address (ciaddr): this is the IP address for the device when renewing an IP; this is 0.0.0.0 for an initial DHCP request
+    # 16-19   | Your IP Address (yiaddr): this is the IP address assigned to the requesting device (0.0.0.0 in request packets)
+    # 20-23   | Server IP Address (siaddr): The BootP server's or sometimes the DHCP server's IP; usually 0.0.0.0
+    # 24-27   | Relay Agent IP Address (giaddr): IP address of intermediate devices; usually 0.0.0.0 due to 0 hops
+    # 28-43   | Client Hardware Address (chaddr): Contains the hardware address of the client plus zero bytes for padding
+    # 44-107  | Optional Server Hostname (sname): Name of the BootP server; usually not used anymore by DHCP servers
+    # 108-235 | Boot File Name (file): Name of the BootP file; typically not used anymore by DHCP servers
+    # 236+    | DHCP options
     if len(data) < 236:
         raise ValueError("Payload too short for BOOTP")
     
@@ -321,6 +347,19 @@ def parse_bootp(data):
         "dhcp_options": data[236:]
     }
 def parse_dhcp_options(opts):
+    # DHCP options come after the BootP header and help to make additional configurations to the DHCP request
+    # The options must start with the magic numbers 63 82 53 63 to work
+    # Each option consists of the option number (1 byte), the value length in bytes (1 byte), and the actual value (specified by the length)
+    # Some common options:
+    # Option 1  specifies the subnet mask
+    # Option 3  specifies the default gateway
+    # Option 12 specifies the hostname
+    # Option 50 specifies the requested IP address to renew its current address or request a specfic address
+    # Option 51 specifies the length of IP Address lease in seconds
+    # Option 53 specifies the message type (Explained above in the DHCP_TYPES object)
+    # Option 58 specifies when the client should start renewing its address
+    # Option 59 specifies when the client should start rebinding in case the original server is down
+    # More options can be found at https://www.cisco.com/c/en/us/td/docs/net_mgmt/prime/network_registrar/11-0/dhcp/guide/DHCP_Guide/DHCP_Guide_appendix_01101.pdf
     if opts[:4] != b"\x63\x82\x53\x63":
         return {}
 
@@ -349,6 +388,7 @@ def analyze_dhcp(packet):
     opts = parse_dhcp_options(fields["dhcp_options"])
     msg_type = opts.get(53, b"\x00")[0]
     print("DHCP", DHCP_TYPES.get(msg_type, msg_type))
+    print("DHCP Options: ", opts)
     print("Client MAC:", format_mac(fields["chaddr"]))
     print("Transaction ID:", hex(fields["xid"]))
 
