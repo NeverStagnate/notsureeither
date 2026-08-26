@@ -642,7 +642,7 @@ def format_dhcp_options(option_number, option_value):
 def analyze_dhcp(packet):
     fields = parse_bootp(packet)
     opts = parse_dhcp_options(fields["dhcp_options"])
-    print("  Client MAC:", format_mac(fields["chaddr"]))
+    print("  Client MAC:", format_mac(fields["chaddr"][:6]))
     print("  Transaction ID:", hex(fields["xid"]))
     print("  DHCP Options: \n    Some options may not be available for display. \n", 
     "   Visit https://www.cisco.com/c/en/us/td/docs/net_mgmt/prime/network_registrar/11-0/dhcp/guide/DHCP_Guide/DHCP_Guide_appendix_01101.pdf for more information.")
