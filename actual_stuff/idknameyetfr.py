@@ -1,6 +1,7 @@
 import argparse
 import struct
 import sys
+from collections import Counter
 
 
 # pcap file header is 24 bytes long
@@ -650,7 +651,16 @@ def analyze_dhcp(packet):
         format_dhcp_options(option_number, option_value)
 
 
-def analyze_packet(packet):
+class PacketStats:
+    def __init__(self):
+        self.protocol_counts = Counter()
+        self.src_ip_counts = Counter()
+        self.dst_ip_counts = Counter()
+        self.dst_port_counts = Counter()
+        self.bytes_by_src_ip = Counter()
+
+
+def analyze_packet(packet, stats):
     print(
         f"Packet #{packet['number']:<4} "
         f"timestamp={packet['timestamp']}.{packet['timestamp_p']:06d}  "
@@ -664,6 +674,9 @@ def analyze_packet(packet):
         f"type={eth['ethertype_name']}"
     )
 
+
+    protocol_label = eth["ethertype_name"]
+
     if eth["ethertype"] == 0x0800:  # IPv4
         ip = parse_ip_header(eth["payload"])
         print(
@@ -672,6 +685,11 @@ def analyze_packet(packet):
             f"header_len={ip['header_len']} bytes"
         )
 
+        protocol_label = ip["protocol_name"]
+        stats.src_ip_counts[ip["src_ip"]] += 1
+        stats.dst_ip_counts[ip["dst_ip"]] += 1
+        stats.bytes_by_src_ip[ip["src_ip"]] += packet["opl"]
+
         if ip["protocol"] == 6:  # TCP
             tcp = parse_tcp_header(ip["payload"])
             print(
@@ -679,12 +697,14 @@ def analyze_packet(packet):
                 f"flags=[{tcp['flags_summary']}]  "
                 f"seq={tcp['seq_num']}  ack={tcp['ack_num']}"
             )
+            stats.dst_port_counts[tcp["dst_port"]] += 1
         elif ip["protocol"] == 17:  # UDP
             udp = parse_udp_header(ip["payload"])
             print(
                 f"  UDP: port {udp['src_port']} -> {udp['dst_port']}  "
                 f"length={udp['length']}"
             )
+            stats.dst_port_counts[udp["dst_port"]] += 1
 
             if udp["src_port"] == 53 or udp["dst_port"] == 53:  # DNS
                 dns = parse_dns_message(udp["payload"])
@@ -694,9 +714,11 @@ def analyze_packet(packet):
                     print(f"    Q: {q['name']} (type={q['type_name']})")
                 for a in dns["answers"]:
                     print(f"    A: {a['name']} -> {a['rdata']} (type={a['type_name']}, ttl={a['ttl']})")
+                protocol_label = "DNS"
 
             if (udp['src_port'], udp['dst_port']) in [(68, 67), (67, 68)]:  # DHCP
                 analyze_dhcp(udp['payload'])
+                protocol_label = "DHCP"
 
         elif ip["protocol"] == 1:  # ICMP
             icmp = parse_icmp_header(ip["payload"])
@@ -713,6 +735,29 @@ def analyze_packet(packet):
             f"{arp['target_ip']} ({arp['target_mac']})"
         )
 
+    stats.protocol_counts[protocol_label] += 1
+
+
+def print_stats_summary(stats):
+    print()
+    print("-" * 50)
+
+    print("\nProtocol Counts:")
+    for protocol, count in stats.protocol_counts.most_common():
+        print(f"  {protocol:<10} {count}")
+
+    print("\nTop 5 source IPs (by packet count):")
+    for ip, count in stats.src_ip_counts.most_common(5):
+        print(f"  {ip:<16} {count} packets  ({stats.bytes_by_src_ip[ip]} bytes)")
+
+    print("\nTop 5 destination IPs (by packet count):")
+    for ip, count in stats.dst_ip_counts.most_common(5):
+        print(f"  {ip:<16} {count} packets")
+
+    print("\nTop 5 destination ports:")
+    for port, count in stats.dst_port_counts.most_common(5):
+        print(f"  {port:<6} {count} packets")
+
 
 def main():
     parser = argparse.ArgumentParser(description="Read and summarize a .pcap file") # displays description when -h or --help is used
@@ -726,15 +771,17 @@ def main():
     args = parser.parse_args()
 
     packet_count = 0
+    stats = PacketStats()
     for packet in read_pcap_file(args.filepath):
         if args.limit is not None and packet_count >= args.limit:
             print(f"(stopped after --limit {args.limit}; more packets remain in file)")
             break
-        analyze_packet(packet)
+        analyze_packet(packet, stats)
         packet_count += 1
 
     print()
     print(f"{packet_count} packets shown")
+    print_stats_summary(stats)
 
 
 if __name__ == "__main__":
