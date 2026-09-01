@@ -1,3 +1,4 @@
+from re import L
 import argparse
 import struct
 import sys
@@ -76,6 +77,18 @@ IP_PROTOCOLS = {
     6: "TCP",
     17: "UDP",
 }
+
+# IPv6 Datagram Header must be exactly 320 bites (40 bytes)
+# bits
+# 0-3     | Version: always 6 for IPv6
+# 4-11    | Traffic Class: Used to determine packet priority (first 6 bits) and "Explicit Congestion Notification" (ECN) support (last 2 bits)
+# 12-31   | Flow Label: Used to identify a sequence of packets that require special handling; usually 0 unless explicitly configured
+# 32-47   | Payload Length: The length in bytes of everything that comes after the IPv6 Header, max 65535 bytes
+# 48-55   | Next Header: Specifies what comes after the IPv6 Header (TCP, UDP, etc.), replacing the IPv4 "protocol" field
+# 56-63   | TTL: Time to live (same as IPv4)
+# 64-191  | Source IP Address
+# 192-319 | Destination IP Address
+IPV6_HEADER_LEN = 40
 
 # UDP header is 8 bytes
 # bytes
@@ -325,6 +338,58 @@ def parse_arp_packet(data):
 
 def format_ip(ip_bytes):
     return ".".join(str(i) for i in ip_bytes)
+
+def format_ipv6(ip_bytes):
+    addr = ""
+    for i in range(0, len(ip_bytes), 2):
+        addr += f":{ip_bytes[i]}{ip_bytes[i + 1]}"
+    return addr[1:]
+
+def abbreviate_ipv6(ipv6_addr):
+    if ipv6_addr == "0000:0000:0000:0000:0000:0000:0000:0000":
+        return "::"
+    elif ipv6_addr == "0000:0000:0000:0000:0000:0000:0000:0001":
+        return "::1"
+    groups = ipv6_addr.split(":")
+    longest_zero_sequence_len = 0
+    longest_zero_sequence_start = -1
+    curr_zero_sequence_len = 0
+    curr_zero_sequence_start = -1
+    for i in range(len(groups)):
+        if groups[i] == "0000":
+            curr_zero_sequence_len += 1
+            if curr_zero_sequence_len == 1:
+                curr_zero_sequence_start = i
+        else:
+            if groups[i][0:3] == "000":
+                groups[i] = groups[i][-1]
+            elif groups[i][0:2] == "00":
+                groups[i] = groups[i][-2:]
+            elif groups[i][0] == "0":
+                groups[i] = groups[i][-3:]
+            if curr_zero_sequence_len > longest_zero_sequence_len:
+                longest_zero_sequence_len = curr_zero_sequence_len
+                longest_zero_sequence_start = curr_zero_sequence_start
+                curr_zero_sequence_len = 0
+                curr_zero_sequence_start = -1
+        if i == len(groups) - 1 and curr_zero_sequence_len > longest_zero_sequence_len:
+            longest_zero_sequence_len = curr_zero_sequence_len
+            longest_zero_sequence_start = curr_zero_sequence_start
+    
+    result = ""
+    if longest_zero_sequence_len:
+        index = 0
+        while index < len(groups):
+            if index == longest_zero_sequence_start:
+                index += longest_zero_sequence_len
+                result += ":"
+                continue
+            result += f":{groups[index]}"
+            index += 1
+        return result[1:]
+    else:
+        result = ":".join(groups)
+    return result
  
 
 def parse_ip_header(data):
