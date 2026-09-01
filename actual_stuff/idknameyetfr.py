@@ -90,6 +90,12 @@ IP_PROTOCOLS = {
 # 192-319 | Destination IP Address
 IPV6_HEADER_LEN = 40
 
+IPV6_PROTOCOLS = {
+    6: "TCP",
+    17: "UDP",
+    58: "ICMPv6"
+}
+
 # UDP header is 8 bytes
 # bytes
 # 0-1     | source port #
@@ -182,7 +188,7 @@ DNS_TYPES = {
 # 236+    | DHCP options
 BOOTP_HEADER_MIN_LEN = 236
 
-# There are different types of DHCP types
+# There are 8 different types of DHCP messages
 # Discover: Used when a device first obtains an IP address (broadcast)
 # Offer: Used when a server responds to a Discover with an available IP address along with DNS, a default gateway, a lease time, etc. (usually broadcasted)
 # Request: A request can be used to accept an Offer, renew a current IP, or rebind to a different server if the original one doesn't respond
@@ -229,6 +235,43 @@ DHCP_OPTIONS = {
     58: "DHCP Renewal Time",
     59: "DHCP Rebinding Time"
 }
+
+# DHCPv6 Header is exactly 4 bytes
+# bytes
+# 0       | Message Type: Specifies the type of DHCPv6 message; 1 = solicit, 2 = advertise, etc.
+# 1-3     | Transaction ID: A unique identifier for a DHCPv6 interaction
+DHCPV6_HEADER_LEN = 4
+
+# DHCPv6 has 13 different message types
+# Solicit: Multicast message sent when a client does not have an IPv6 address and wants one
+# Advertise: A server's reply to a client's Solicit message
+# Request: A client's reply to a server's Advertise message requesting an advertised IPv6 address
+# Confirm: Used by a client when switching networks or rebooting to confirm their current IPv6 address is still available (not requesting or renewing address)
+# Renew: Used by a client to request to keep their current IPv6 address
+# Rebind: Used by a client to use another server for DHCPv6 if the original server is not responding
+# Reply: Final step of initial address configuration, containing IA_NA, IA_PD, DNS options, etc.
+# Release: Used by a client to give up their address/configuration, used when shutting down, changing networks, etc.
+# Decline: Used by a client to reject an offered address if the address is a duplicate or unusable in some other way
+# Reconfigure: Used by server to notify client that their configuration is no longer valid
+# Info Request: Used by a client when it already has an IPv6 address to configure other options like DNS
+# Relay Forward: Used when a DHCPv6 message needs to be sent indirectly from client to server via a relay
+# Relay Reply: Used when a DHCPv6 message needs to be sent indirectly from server to client via a relay
+DHCPV6_MSG_TYPES = {
+    1: "Solicit",
+    2: "Advertise",
+    3: "Request",
+    4: "Confirm",
+    5: "Renew",
+    6: "Rebind",
+    7: "Reply",
+    8: "Release",
+    9: "Decline",
+    10: "Reconfigure",
+    11: "Info Request",
+    12: "Relay Forward",
+    13: "Relay Reply",
+}
+
 
 def read_pcap_file(filepath):
     with open(filepath, "rb") as f:
@@ -346,6 +389,8 @@ def format_ipv6(ip_bytes):
     return addr[1:]
 
 def abbreviate_ipv6(ipv6_addr):
+    if len(ipv6_addr) < 39:
+        return
     if ipv6_addr == "0000:0000:0000:0000:0000:0000:0000:0000":
         return "::"
     elif ipv6_addr == "0000:0000:0000:0000:0000:0000:0000:0001":
@@ -425,6 +470,38 @@ def parse_ip_header(data):
         "payload": data[header_len:], # deals with the "options" part of the header
     }
 
+def parse_ipv6_header(data):
+    if len(data) < IPV6_HEADER_LEN:
+        raise ValueError("Packet too short for IPv6")
+    elif len(data) < IPV6_HEADER_LEN:
+        raise ValueError("Packet too long for IPv6")
+    
+    (
+        ver_tc_fl, 
+        payload_len, 
+        next_header, 
+        ttl, 
+        src_ip_raw, 
+        dst_ip_raw
+    ) = struct.unpack("!IHBB16s16s", data[:40])
+
+    version = (ver_tc_fl >> 28) & 0xF
+    traffic_class = (ver_tc_fl >> 20) & 0xFF
+    flow_label = ver_tc_fl & 0xFFFFF
+    src_ip = format_ipv6(src_ip_raw)
+    dst_ip = format_ipv6(dst_ip_raw)
+
+    return {
+        "version": version,
+        "traffic_class": traffic_class,
+        "flow_label": flow_label,
+        "payload_length": payload_len,
+        "next_header": IPV6_PROTOCOLS.get(next_header, f"unknown ({next_header})"),
+        "ttl": ttl,
+        "src_ip": src_ip,
+        "destination_address": dst_ip,
+        "payload": data[40:],  # everything after the header
+    }
 
 def parse_udp_header(data):
     if len(data) < UDP_HEADER_LEN:
@@ -725,7 +802,7 @@ class PacketStats:
         self.bytes_by_src_ip = Counter()
 
 
-def analyze_packet(packet, stats):
+def analyze_packet(packet, statsv4, statsv6):
     print(
         f"Packet #{packet['number']:<4} "
         f"timestamp={packet['timestamp']}.{packet['timestamp_p']:06d}  "
@@ -751,9 +828,9 @@ def analyze_packet(packet, stats):
         )
 
         protocol_label = ip["protocol_name"]
-        stats.src_ip_counts[ip["src_ip"]] += 1
-        stats.dst_ip_counts[ip["dst_ip"]] += 1
-        stats.bytes_by_src_ip[ip["src_ip"]] += packet["opl"]
+        statsv4.src_ip_counts[ip["src_ip"]] += 1
+        statsv4.dst_ip_counts[ip["dst_ip"]] += 1
+        statsv4.bytes_by_src_ip[ip["src_ip"]] += packet["opl"]
 
         if ip["protocol"] == 6:  # TCP
             tcp = parse_tcp_header(ip["payload"])
@@ -762,14 +839,15 @@ def analyze_packet(packet, stats):
                 f"flags=[{tcp['flags_summary']}]  "
                 f"seq={tcp['seq_num']}  ack={tcp['ack_num']}"
             )
-            stats.dst_port_counts[tcp["dst_port"]] += 1
+            statsv4.dst_port_counts[tcp["dst_port"]] += 1
+
         elif ip["protocol"] == 17:  # UDP
             udp = parse_udp_header(ip["payload"])
             print(
                 f"  UDP: port {udp['src_port']} -> {udp['dst_port']}  "
                 f"length={udp['length']}"
             )
-            stats.dst_port_counts[udp["dst_port"]] += 1
+            statsv4.dst_port_counts[udp["dst_port"]] += 1
 
             if udp["src_port"] == 53 or udp["dst_port"] == 53:  # DNS
                 dns = parse_dns_message(udp["payload"])
@@ -781,7 +859,7 @@ def analyze_packet(packet, stats):
                     print(f"    A: {a['name']} -> {a['rdata']} (type={a['type_name']}, ttl={a['ttl']})")
                 protocol_label = "DNS"
 
-            if (udp['src_port'], udp['dst_port']) in [(68, 67), (67, 68)]:  # DHCP
+            if udp["src_port"] == 67 or udp["dst_port"] == 67:  # DHCP
                 analyze_dhcp(udp['payload'])
                 protocol_label = "DHCP"
 
@@ -791,6 +869,54 @@ def analyze_packet(packet, stats):
                 f"  ICMP: {icmp['type_name']} (type={icmp['type']}, code={icmp['code']})  "
                 f"id={icmp['identifier']}  seq={icmp['sequence']}"
             )
+    
+    elif eth["ethertype"] == 0x86DD:  # IPv6
+        ip = parse_ipv6_header(eth["payload"])
+        print(
+            f"  IP: {abbreviate_ipv6(ip['src_ip'])} -> {abbreviate_ipv6(ip['dst_ip'])}  "
+            f"protocol={ip['next_header']}  ttl={ip['ttl']}  "
+            f"header_len={ip['header_len']} bytes"
+        )
+
+        protocol_label = ip["next_header"]
+        statsv6.src_ip_counts[ip["src_ip"]] += 1
+        statsv6.dst_ip_counts[ip["dst_ip"]] += 1
+        statsv6.bytes_by_src_ip[ip["src_ip"]] += packet["opl"]
+
+        if ip["protocol"] == 6:  # TCP
+            tcp = parse_tcp_header(ip["payload"])
+            print(
+                f"  TCP: port {tcp['src_port']} -> {tcp['dst_port']}  "
+                f"flags=[{tcp['flags_summary']}]  "
+                f"seq={tcp['seq_num']}  ack={tcp['ack_num']}"
+            )
+            statsv6.dst_port_counts[tcp["dst_port"]] += 1
+
+        elif ip["protocol"] == 17:  # UDP
+            udp = parse_udp_header(ip["payload"])
+            print(
+                f"  UDP: port {udp['src_port']} -> {udp['dst_port']}  "
+                f"length={udp['length']}"
+            )
+            statsv6.dst_port_counts[udp["dst_port"]] += 1
+
+            if udp["src_port"] == 53 or udp["dst_port"] == 53:  # DNS
+                dns = parse_dns_message(udp["payload"])
+                direction = "Response" if dns["is_response"] else "Query"
+                print(f"  DNS: {direction}  id={dns['id']}  rcode={dns['rcode']}")
+                for q in dns["questions"]:
+                    print(f"    Q: {q['name']} (type={q['type_name']})")
+                for a in dns["answers"]:
+                    print(f"    A: {a['name']} -> {a['rdata']} (type={a['type_name']}, ttl={a['ttl']})")
+                protocol_label = "DNS"
+
+            # implement DHCPv6 here
+            if udp["src_port"] == 546 or udp["dst_port"] == 546:  # DHCPv6
+                print("DHCPv6")
+
+        
+        elif ip["protocol"] == 58:  # ICMPv6
+            print("ICMPV6")
 
     elif eth["ethertype"] == 0x0806:  # ARP
         arp = parse_arp_packet(eth["payload"])
@@ -799,12 +925,34 @@ def analyze_packet(packet, stats):
             f"{arp['sender_ip']} ({arp['sender_mac']}) -> "
             f"{arp['target_ip']} ({arp['target_mac']})"
         )
+    if eth["ethertype"] == 0x0800 or eth["ethertype"] == 0x0806:
+        statsv4.protocol_counts[protocol_label] += 1
+    else:
+        statsv6.protocol_counts[protocol_label] += 1
 
-    stats.protocol_counts[protocol_label] += 1
 
+def print_statsv4_summary(stats):
+    print("IPv4 Traffic Summary")
+    print("-" * 50)
 
-def print_stats_summary(stats):
-    print()
+    print("\nProtocol Counts:")
+    for protocol, count in stats.protocol_counts.most_common():
+        print(f"  {protocol:<10} {count}")
+
+    print("\nTop 5 source IPs (by packet count):")
+    for ip, count in stats.src_ip_counts.most_common(5):
+        print(f"  {ip:<16} {count} packets  ({stats.bytes_by_src_ip[ip]} bytes)")
+
+    print("\nTop 5 destination IPs (by packet count):")
+    for ip, count in stats.dst_ip_counts.most_common(5):
+        print(f"  {ip:<16} {count} packets")
+
+    print("\nTop 5 destination ports:")
+    for port, count in stats.dst_port_counts.most_common(5):
+        print(f"  {port:<6} {count} packets")
+
+def print_statsv6_summary(stats):
+    print("IPv6 Traffic Summary")
     print("-" * 50)
 
     print("\nProtocol Counts:")
@@ -836,17 +984,19 @@ def main():
     args = parser.parse_args()
 
     packet_count = 0
-    stats = PacketStats()
+    statsv4 = PacketStats()
+    statsv6 = PacketStats()
     for packet in read_pcap_file(args.filepath):
         if args.limit is not None and packet_count >= args.limit:
             print(f"(stopped after --limit {args.limit}; more packets remain in file)")
             break
-        analyze_packet(packet, stats)
+        analyze_packet(packet, statsv4, statsv6)
         packet_count += 1
 
     print()
     print(f"{packet_count} packets shown")
-    print_stats_summary(stats)
+    print_statsv4_summary(statsv4)
+    print_statsv6_summary(statsv6)
 
 
 if __name__ == "__main__":
