@@ -78,7 +78,7 @@ IP_PROTOCOLS = {
     17: "UDP",
 }
 
-# IPv6 Datagram Header must be exactly 320 bites (40 bytes)
+# IPv6 Datagram Header must be exactly 320 bits (40 bytes)
 # bits
 # 0-3     | Version: always 6 for IPv6
 # 4-11    | Traffic Class: Used to determine packet priority (first 6 bits) and "Explicit Congestion Notification" (ECN) support (last 2 bits)
@@ -131,10 +131,10 @@ TCP_FLAG_BITS = {
 
 # ICMP header: first 4 bytes always the same shape, everyone shares this part
 # bytes
-# 0       | type: what kind of ICMP message (0=echo reply, 8=echo request, etc)
-# 1       | code: extra information on error message and type
-# 2-3     | checksum
-# 4-7     | extended header
+# 0       | Type: the kind of ICMP message (0=echo reply, 8=echo request, etc.)
+# 1       | Code: extra information on error message and type
+# 2-3     | Checksum
+# 4-7     | Extended header
 ICMP_HEADER_MIN_LEN = 8
 
 ICMP_TYPES = {
@@ -144,6 +144,31 @@ ICMP_TYPES = {
     8: "Echo Request",
     11: "Time Exceeded",
     12: "Parameter problem"
+}
+
+# ICMPv6 header is always 4 bytes long
+# bytes
+# 0       | Type: the kind of ICMPv6 message (128=echo request, 129=echo reply, etc.)
+# 1       | Code: further information on errors or message type, usually 0
+# 2-3     | Checksum
+ICMPV6_HEADER_LEN = 4
+
+# There are several message types for ICMPv6; below are some of the most common ones
+# Type 128: An IPv6 equivalent of a ping, used to test reachability 
+# Type 129: The response to a message of type 128
+# Type 133: Used when a client wants a router advertisement
+# Type 134: Response to messages of type 133
+# Type 135: Replaces ARP for IPv6, used for address resolution, duplicate address detection, neighbor reachability checks, etc.
+# Type 136: Response to messages of type 135
+# Type 137: Used by routers to redirect traffic and optimize routing
+ICMPV6_TYPES = {
+    128: "Echo Request",
+    129: "Echo Reply",
+    133: "Router Solicitation",
+    134: "Router Advertisement",
+    135: "Neighbor Solicitation",
+    136: "Neighbor Advertisement",
+    137: "Redirect"
 }
 
 # DNS header is 12 bytes
@@ -220,8 +245,8 @@ DHCP_TYPES = {
 # Option 53 specifies the message type (Explained above in the DHCP_TYPES object)
 # Option 54 specifies the IP Address of the DHCP Server
 # Option 55 specifies configuration values
-# Option 58 specifies when the client should start renewing its address
-# Option 59 specifies when the client should start rebinding in case the original server is down
+# Option 58 specifies how long until the client should start trying to renew its address
+# Option 59 specifies how long until the client should start rebinding in case the original server is down or not responding
 # More options can be found at https://www.cisco.com/c/en/us/td/docs/net_mgmt/prime/network_registrar/11-0/dhcp/guide/DHCP_Guide/DHCP_Guide_appendix_01101.pdf
 DHCP_OPTIONS = {
     1: "Subnet Mask",
@@ -242,7 +267,7 @@ DHCP_OPTIONS = {
 # 1-3     | Transaction ID: A unique identifier for a DHCPv6 interaction
 DHCPV6_HEADER_LEN = 4
 
-# DHCPv6 has 13 different message types
+# DHCPv6 has 13 main different message types
 # Solicit: Multicast message sent when a client does not have an IPv6 address and wants one
 # Advertise: A server's reply to a client's Solicit message
 # Request: A client's reply to a server's Advertise message requesting an advertised IPv6 address
@@ -270,6 +295,41 @@ DHCPV6_MSG_TYPES = {
     11: "Info Request",
     12: "Relay Forward",
     13: "Relay Reply",
+}
+
+# DHCPv6 options come after the header (first 4 bytes of the DHCPv6 packet)
+# No magic number is required for DHCPv6 unlike DHCPv4
+# Each option consists of the option number (2 bytes), the value length in bytes (2 bytes), and the actual value (specified by the length)
+# Some common options: 
+# Option 1  Identifies the client with a DUID (DHCP Unique Identifier), appears in almost every client message
+# Option 2  Identifies the server with a DUID, also appears in almost every client message, used to select a server after multiple advertise messages
+# Option 3  An ID representing a set of non-temporary IPv6 addresses assigned to a client, along with renewal/rebinding times and other options
+# Option 5  The actual address(es) for an IA
+# Option 6  Specifies the options that the client wants
+# Option 7  Specifies the priority/desirability of a server's offers, on a scale from 0-255 with 255 being highest priority/desirability
+# Option 9  Contains a DHCPv6 message, used by relays if client and server are not communicating directly
+# Option 13 Communicates the result (success, failure, etc.) of DHCPv6 operation
+# Option 14 Allows for a 2-message DHCPv6 flow instead of 4-message; a client gives a solicit message, and server directly returns a reply instead of advertise
+# Option 23 Provides IPv6 addresses of DNS recursive resolvers
+# Option 24 Provides domain suffixes for name resolution
+# Option 25 An ID representing an IPv6 prefix for routers/CPE
+# Option 26 The actual prefix for the IA_PD
+# Option 32 Tells stateless clients how often to repeat info request
+DHCPV6_OPTIONS = {
+    1: "Client Identifier",
+    2: "Server Identifier",
+    3: "IA_NA",  # shorthand for Identity Association for Non-temporary Addresses
+    5: "IA Address",
+    6: "ORO",  #shorthand for Option Request Option
+    7: "Preference",
+    9: "Relay Message",
+    13: "Status Code",
+    14: "Rapid Commit",
+    23: "DNS Recursive Name Servers",
+    24: "Domain Search List",
+    25: "IA_PD",  # shorthand for Identity Association for Prefix Delegation
+    26: "IA Prefix",
+    32: "Information Refresh Time"
 }
 
 
@@ -344,12 +404,19 @@ def analyze_ethernet_frame(data):
         ethertype
     ) = struct.unpack(">6s6sH", data[:ETHERNET_HEADER_LEN])
 
+    offset = ETHERNET_HEADER_LEN  # in case of ethertype 0x8100 or other circumstances, payload might not be right after 14th byte; offset is used to deal with this
+    if ethertype == 0x8100:  # VLAN tag; we skip this to get the actual ethertype
+        vlan_tci = struct.unpack(">H", data[offset:offset+2])[0]
+        ethertype = struct.unpack(">H", data[offset+2:offset+4])[0]
+        offset += 4
+
     return {
         "dest_mac": format_mac(dest_mac_raw),
         "src_mac": format_mac(src_mac_raw),
         "ethertype": ethertype,
         "ethertype_name": ETHERTYPES.get(ethertype, f"unknown (0x{ethertype:04x})"),
-        "payload": data[ETHERNET_HEADER_LEN:],
+        "payload": data[offset:],
+        "vlan": vlan_tci if ethertype == 0x8100 else None
     }
 
 
@@ -383,14 +450,10 @@ def format_ip(ip_bytes):
     return ".".join(str(i) for i in ip_bytes)
 
 def format_ipv6(ip_bytes):
-    addr = ""
-    for i in range(0, len(ip_bytes), 2):
-        addr += f":{ip_bytes[i]}{ip_bytes[i + 1]}"
-    return addr[1:]
+    return ":".join(f"{(ip_bytes[i] << 8 | ip_bytes[i+1]):04x}" for i in range(0, 16, 2))
+
 
 def abbreviate_ipv6(ipv6_addr):
-    if len(ipv6_addr) < 39:
-        return
     if ipv6_addr == "0000:0000:0000:0000:0000:0000:0000:0000":
         return "::"
     elif ipv6_addr == "0000:0000:0000:0000:0000:0000:0000:0001":
@@ -496,10 +559,11 @@ def parse_ipv6_header(data):
         "traffic_class": traffic_class,
         "flow_label": flow_label,
         "payload_length": payload_len,
-        "next_header": IPV6_PROTOCOLS.get(next_header, f"unknown ({next_header})"),
+        "next_header": next_header,
+        "protocol_label": IPV6_PROTOCOLS.get(next_header, f"unknown ({next_header})"),
         "ttl": ttl,
         "src_ip": src_ip,
-        "destination_address": dst_ip,
+        "dst_ip": dst_ip,
         "payload": data[40:],  # everything after the header
     }
 
@@ -520,7 +584,6 @@ def parse_udp_header(data):
         "length": length,
         "payload": data[UDP_HEADER_LEN:],
     }
-
 
 def parse_icmp_header(data):
     if len(data) < ICMP_HEADER_MIN_LEN:
@@ -543,6 +606,22 @@ def parse_icmp_header(data):
         "payload": data[ICMP_HEADER_MIN_LEN:],
     }
 
+def parse_icmpv6_header(packet):
+    if len(packet) < ICMPV6_HEADER_LEN:
+        return {"Truncated ICMPv6 header"}
+
+    icmp_type = packet[0]
+    icmp_code = packet[1]
+    checksum  = int.from_bytes(packet[2:4], "big")
+    payload   = packet[4:]
+
+    return {
+        "type": icmp_type,
+        "type_name": ICMPV6_TYPES.get(icmp_type, "Unknown"),
+        "code": icmp_code,
+        "checksum": checksum,
+        "payload": payload,
+    }
 
 def parse_dns_name(message, offset):
     # important note
@@ -785,13 +864,131 @@ def format_dhcp_options(option_number, option_value):
 def analyze_dhcp(packet):
     fields = parse_bootp(packet)
     opts = parse_dhcp_options(fields["dhcp_options"])
-    print("  Client MAC:", format_mac(fields["chaddr"][:6]))
+    print(f"  DHCP {DHCP_TYPES[opts[53][0]]} Message:")
     print("  Transaction ID:", hex(fields["xid"]))
     print("  DHCP Options: \n    Some options may not be available for display. \n", 
     "   Visit https://www.cisco.com/c/en/us/td/docs/net_mgmt/prime/network_registrar/11-0/dhcp/guide/DHCP_Guide/DHCP_Guide_appendix_01101.pdf for more information.")
     for option_number, option_value in opts.items():
-        format_dhcp_options(option_number, option_value)
+        if option_number != 53:
+            format_dhcp_options(option_number, option_value)
 
+def parse_dhcpv6(packet):
+    if len(packet) < DHCPV6_HEADER_LEN:
+        raise ValueError("DHCPv6 packet too short")
+
+    msg_type = packet[0]
+    transaction_id = int.from_bytes(packet[1:4], "big")
+
+    options = {}
+    offset = 4
+
+    while offset + 4 <= len(packet):
+        opt_code, opt_len = struct.unpack("!HH", packet[offset:offset+4])
+        offset += 4
+
+        if offset + opt_len > len(packet):
+            break  # malformed or truncated
+
+        opt_value = packet[offset:offset+opt_len]
+        offset += opt_len
+
+        options[opt_code] = opt_value
+    options = {option_number: options[option_number] for option_number in sorted(options.keys())}  # sort the options in ascending order
+    return (msg_type, transaction_id, options)
+
+def format_dhcpv6_options(option_number, option_value):
+    option_name = DHCPV6_OPTIONS.get(option_number, '')
+    if not option_name:
+        print(f"    Option {option_number} is not available here.")
+        return
+
+    output = None
+    if option_number in (1, 2):
+        duid_type = int.from_bytes(option_value[0:2], "big")
+        duid_data = option_value[2:].hex()
+        print(f"    {option_number} ({option_name}): duid_type={duid_type}  duid={duid_data}")
+    elif option_number == 3:
+        iaid = int.from_bytes(option_value[0:4], "big")
+        t1 = int.from_bytes(option_value[4:8], "big")
+        t2 = int.from_bytes(option_value[8:12], "big")
+        print(f"    {option_number} ({option_name}): IAID={iaid}  renewal_time={t1}  rebinding_time={t2}")
+    elif option_number == 5:
+        ipv6_addr = format_ipv6(option_value[0:16])
+        preferred = int.from_bytes(option_value[16:20], "big")
+        valid = int.from_bytes(option_value[20:24], "big")
+        print(f"    {option_number} ({option_name}): address={abbreviate_ipv6(ipv6_addr)}  preferred_lifetime={preferred}  valid_lifetime={valid}")
+    elif option_number == 6:
+        output = [
+            int.from_bytes(option_value[i:i+2], "big")
+            for i in range(0, len(option_value), 2)
+        ]
+        print(f"    {option_number} ({option_name}): option_list={output}")
+    elif option_number == 7:
+        print(f"    {option_number} ({option_name}): {option_value[0]}")
+    elif option_number == 9:
+        inner_message = option_value
+        if len(inner_message) >= 4:
+            inner_message_type, inner_transaction_id, inner_options = parse_dhcpv6(option_value)
+            print(f"    {option_number} ({option_name}): relay_msg_type={inner_message_type}",
+            f"  relay_transaction_id={inner_transaction_id}",
+            f"  relay_options_count={len(inner_options)}",
+            f"  preview={inner_message[:12].hex()}")
+        else:
+            print(f"    {option_number} ({option_name}): Empty relay message")
+    elif option_number == 13:
+        code = int.from_bytes(option_value[0:2], "big")
+        msg = option_value[2:].decode(errors="ignore")
+        print(f"    {option_number} ({option_name}): status_code={code}  message={msg}")
+    elif option_number == 14:
+        print(f"    {option_number} ({option_name}): True")
+    elif option_number == 23:
+        output = [
+            format_ipv6(option_value[i:i+16])
+            for i in range(0, len(option_value), 16)
+        ]
+        print(f"    {option_number} ({option_name}): {output}")
+    elif option_number == 24:
+        domains = []
+        i = 0
+        while i < len(option_value):
+            l = option_value[i]
+            if l == 0:
+                break
+            i += 1
+            domains.append(option_value[i:i+l].decode(errors="ignore"))
+            i += l
+        output = ".".join(domains)
+        
+    elif option_number == 25:
+        iaid = int.from_bytes(option_value[0:4], "big")
+        t1 = int.from_bytes(option_value[4:8], "big")
+        t2 = int.from_bytes(option_value[8:12], "big")
+        print(f"    {option_number} ({option_name}): IAID={iaid}  renewal_time={t1}  rebinding_time={t2}")
+        output = {
+            "iaid": iaid,
+            "t1": t1,
+            "t2": t2,
+        }
+    elif option_number == 26:
+        preferred = int.from_bytes(option_value[0:4], "big")
+        valid = int.from_bytes(option_value[4:8], "big")
+        prefix_len = option_value[8]
+        prefix = format_ipv6(option_value[9:25])
+        print(f"    {option_number} ({option_name}): prefix={abbreviate_ipv6(prefix)}/{prefix_len}  preferred_lifetime={preferred}  valid_lifetime={valid}")
+    elif option_number == 32:
+        output = int.from_bytes(option_value, "big")
+        print(f"    {option_number} ({option_name}): {output}")
+
+def analyze_dhcpv6(packet):
+    msg_type, transaction_id, options = parse_dhcpv6(packet)
+    print(f"  DHCPv6 {DHCPV6_MSG_TYPES.get(msg_type, 'Unknown')} Message:")
+    print(f"  Transaction ID: {transaction_id}")
+    
+    if options != {}:
+        print("  DHCPv6 Options:")
+        print("    Some options may not be available for display. Visit RFC 8415 for full DHCPv6 option definitions.")
+        for option_number, option_value in options.items():
+            format_dhcpv6_options(option_number, option_value)
 
 class PacketStats:
     def __init__(self):
@@ -801,6 +998,8 @@ class PacketStats:
         self.dst_port_counts = Counter()
         self.bytes_by_src_ip = Counter()
 
+    def __bool__(self):
+        return bool(self.protocol_counts) or bool(self.src_ip_counts) or bool(self.dst_ip_counts) or bool(self.dst_port_counts) or bool(self.bytes_by_src_ip)
 
 def analyze_packet(packet, statsv4, statsv6):
     print(
@@ -815,7 +1014,6 @@ def analyze_packet(packet, statsv4, statsv6):
         f"  Ethernet: {eth['src_mac']} -> {eth['dest_mac']}  "
         f"type={eth['ethertype_name']}"
     )
-
 
     protocol_label = eth["ethertype_name"]
 
@@ -874,16 +1072,15 @@ def analyze_packet(packet, statsv4, statsv6):
         ip = parse_ipv6_header(eth["payload"])
         print(
             f"  IP: {abbreviate_ipv6(ip['src_ip'])} -> {abbreviate_ipv6(ip['dst_ip'])}  "
-            f"protocol={ip['next_header']}  ttl={ip['ttl']}  "
-            f"header_len={ip['header_len']} bytes"
+            f"protocol={ip['protocol_label']}  ttl={ip['ttl']}  "
         )
 
-        protocol_label = ip["next_header"]
-        statsv6.src_ip_counts[ip["src_ip"]] += 1
-        statsv6.dst_ip_counts[ip["dst_ip"]] += 1
-        statsv6.bytes_by_src_ip[ip["src_ip"]] += packet["opl"]
+        next_header, protocol_label = ip["next_header"], ip["protocol_label"]
+        statsv6.src_ip_counts[abbreviate_ipv6(ip["src_ip"])] += 1
+        statsv6.dst_ip_counts[abbreviate_ipv6(ip["dst_ip"])] += 1
+        statsv6.bytes_by_src_ip[abbreviate_ipv6(ip["src_ip"])] += packet["opl"]
 
-        if ip["protocol"] == 6:  # TCP
+        if next_header == 6:  # TCP
             tcp = parse_tcp_header(ip["payload"])
             print(
                 f"  TCP: port {tcp['src_port']} -> {tcp['dst_port']}  "
@@ -892,7 +1089,7 @@ def analyze_packet(packet, statsv4, statsv6):
             )
             statsv6.dst_port_counts[tcp["dst_port"]] += 1
 
-        elif ip["protocol"] == 17:  # UDP
+        elif next_header == 17:  # UDP
             udp = parse_udp_header(ip["payload"])
             print(
                 f"  UDP: port {udp['src_port']} -> {udp['dst_port']}  "
@@ -910,13 +1107,13 @@ def analyze_packet(packet, statsv4, statsv6):
                     print(f"    A: {a['name']} -> {a['rdata']} (type={a['type_name']}, ttl={a['ttl']})")
                 protocol_label = "DNS"
 
-            # implement DHCPv6 here
-            if udp["src_port"] == 546 or udp["dst_port"] == 546:  # DHCPv6
-                print("DHCPv6")
-
-        
-        elif ip["protocol"] == 58:  # ICMPv6
-            print("ICMPV6")
+            if udp["src_port"] == 546 or udp["dst_port"] == 547:
+                analyze_dhcpv6(udp['payload'])
+                protocol_label = "DHCPv6"
+       
+        elif next_header == 58:  # ICMPv6
+            icmpv6 = parse_icmpv6_header(ip["payload"])
+            print(f"  ICMPv6: type={icmpv6['type']} ({icmpv6['type_name']}) code={icmpv6['code']}")
 
     elif eth["ethertype"] == 0x0806:  # ARP
         arp = parse_arp_packet(eth["payload"])
@@ -932,8 +1129,9 @@ def analyze_packet(packet, statsv4, statsv6):
 
 
 def print_statsv4_summary(stats):
-    print("IPv4 Traffic Summary")
+    print()
     print("-" * 50)
+    print("IPv4 Traffic Summary")
 
     print("\nProtocol Counts:")
     for protocol, count in stats.protocol_counts.most_common():
@@ -952,8 +1150,9 @@ def print_statsv4_summary(stats):
         print(f"  {port:<6} {count} packets")
 
 def print_statsv6_summary(stats):
-    print("IPv6 Traffic Summary")
+    print()
     print("-" * 50)
+    print("IPv6 Traffic Summary")
 
     print("\nProtocol Counts:")
     for protocol, count in stats.protocol_counts.most_common():
@@ -995,8 +1194,10 @@ def main():
 
     print()
     print(f"{packet_count} packets shown")
-    print_statsv4_summary(statsv4)
-    print_statsv6_summary(statsv6)
+    if statsv4:
+        print_statsv4_summary(statsv4)
+    if statsv6:
+        print_statsv6_summary(statsv6)
 
 
 if __name__ == "__main__":
