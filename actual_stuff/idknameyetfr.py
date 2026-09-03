@@ -405,7 +405,9 @@ def analyze_ethernet_frame(data):
     ) = struct.unpack(">6s6sH", data[:ETHERNET_HEADER_LEN])
 
     offset = ETHERNET_HEADER_LEN  # in case of ethertype 0x8100 or other circumstances, payload might not be right after 14th byte; offset is used to deal with this
+    vlan_tag = False
     if ethertype == 0x8100:  # VLAN tag; we skip this to get the actual ethertype
+        vlan_tag = True
         vlan_tci = struct.unpack(">H", data[offset:offset+2])[0]
         ethertype = struct.unpack(">H", data[offset+2:offset+4])[0]
         offset += 4
@@ -416,7 +418,7 @@ def analyze_ethernet_frame(data):
         "ethertype": ethertype,
         "ethertype_name": ETHERTYPES.get(ethertype, f"unknown (0x{ethertype:04x})"),
         "payload": data[offset:],
-        "vlan": vlan_tci if ethertype == 0x8100 else None
+        "vlan": vlan_tci if vlan_tag else None
     }
 
 
@@ -536,8 +538,6 @@ def parse_ip_header(data):
 def parse_ipv6_header(data):
     if len(data) < IPV6_HEADER_LEN:
         raise ValueError("Packet too short for IPv6")
-    elif len(data) < IPV6_HEADER_LEN:
-        raise ValueError("Packet too long for IPv6")
     
     (
         ver_tc_fl, 
@@ -608,7 +608,7 @@ def parse_icmp_header(data):
 
 def parse_icmpv6_header(packet):
     if len(packet) < ICMPV6_HEADER_LEN:
-        return {"Truncated ICMPv6 header"}
+        raise ValueError("Truncated ICMP header")
 
     icmp_type = packet[0]
     icmp_code = packet[1]
@@ -1057,7 +1057,7 @@ def analyze_packet(packet, statsv4, statsv6):
                     print(f"    A: {a['name']} -> {a['rdata']} (type={a['type_name']}, ttl={a['ttl']})")
                 protocol_label = "DNS"
 
-            if udp["src_port"] == 67 or udp["dst_port"] == 67:  # DHCP
+            if (udp["src_port"], udp["dst_port"]) in [(67, 68), (68, 67)]:  # DHCP
                 analyze_dhcp(udp['payload'])
                 protocol_label = "DHCP"
 
@@ -1107,7 +1107,7 @@ def analyze_packet(packet, statsv4, statsv6):
                     print(f"    A: {a['name']} -> {a['rdata']} (type={a['type_name']}, ttl={a['ttl']})")
                 protocol_label = "DNS"
 
-            if udp["src_port"] == 546 or udp["dst_port"] == 547:
+            if (udp["src_port"], udp["dst_port"]) in [(546, 547), (547, 546)]:
                 analyze_dhcpv6(udp['payload'])
                 protocol_label = "DHCPv6"
        
