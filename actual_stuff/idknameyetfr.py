@@ -170,6 +170,25 @@ ICMPV6_TYPES = {
     136: "Neighbor Advertisement",
     137: "Redirect"
 }
+# TLS record header is 5 bytes - wraps every TLS message, handshake or not
+# bytes
+# 0       | content type: 22 (0x16) = Handshake, 23 = Application Data (encrypted, nothing to parse)
+# 1-2     | version: e.g. 0x0301 - historically kept at an old value for compatibility, not the real negotiated version
+# 3-4     | length: length of the record's payload (what follows this header)
+TLS_RECORD_HEADER_LEN = 5
+TLS_CONTENT_TYPE_HANDSHAKE = 22
+
+# handshake message header is 4 bytes, sits INSIDE a TLS record
+# bytes
+# 0       | handshake type: 1 = ClientHello (what we care about), 2 = ServerHello, etc
+# 1-3     | length: 3 bytes (24-bit)
+TLS_HANDSHAKE_HEADER_LEN = 4
+TLS_HANDSHAKE_TYPE_CLIENT_HELLO = 1
+
+# extension type 0 inside a ClientHello's extensions list = server_name (SNI) -
+# this is the plaintext field that reveals which hostname the client is
+# connecting to, even though everything after the handshake is encrypted
+TLS_EXTENSION_SERVER_NAME = 0
 
 # DNS header is 12 bytes
 # bytes
@@ -781,6 +800,89 @@ def parse_tcp_header(data):
         "payload": data[header_len:],
     }
 
+def parse_sni_extension(ext_data):
+    # server_name extension body:
+    # 0-1     | server name list length
+    # 2       | name type
+    # 3-4     | name length
+    # 5-x     | the hostname itself, plain ASCII, no further nesting
+    if len(ext_data) < 5:
+        return None
+
+    (_list_len, 
+     name_type, 
+     name_len) = struct.unpack(">HBH", ext_data[:5])
+
+    if name_type != 0:  # not a host_name entry, nothing we handle
+        return None
+
+    hostname_bytes = ext_data[5:5 + name_len]
+    return hostname_bytes.decode("ascii", errors="replace")
+
+def parse_client_hello(data):
+    if len(data) < 2 + 32 + 1:
+        raise ValueError("Truncated TLS ClientHello")
+
+    offset = 0
+    (client_version,) = struct.unpack(">H", data[offset:offset + 2])
+    offset += 2
+
+    offset += 32  # random bytes
+
+    session_id_len = data[offset]
+    offset += 1 + session_id_len  # skip the session ID itself too
+
+    (cipher_suites_len,) = struct.unpack(">H", data[offset:offset + 2])
+    offset += 2 + cipher_suites_len
+
+    compression_methods_len = data[offset]
+    offset += 1 + compression_methods_len
+
+    sni_hostname = None
+
+    # extensions are optional but almost all ClientHello have one
+    if offset + 2 <= len(data):
+        (extensions_len,) = struct.unpack(">H", data[offset:offset + 2])
+        offset += 2
+        extensions_end = offset + extensions_len
+
+        while offset < extensions_end:
+            ext_type, ext_len = struct.unpack(">HH", data[offset:offset + 4])
+            offset += 4
+            ext_data = data[offset:offset + ext_len]
+            offset += ext_len
+
+            if ext_type == TLS_EXTENSION_SERVER_NAME:
+                sni_hostname = parse_sni_extension(ext_data)
+
+    return {
+        "client_version": client_version,
+        "sni_hostname": sni_hostname,
+    }
+
+def parse_tls_client_hello(data):
+    # we only care about the first message, even if it is a series
+    if len(data) < TLS_RECORD_HEADER_LEN:
+        raise ValueError("Truncated TLS record")
+
+    content_type, _version, record_len = struct.unpack(">BHH", data[:TLS_RECORD_HEADER_LEN])
+
+    if content_type != TLS_CONTENT_TYPE_HANDSHAKE:
+        return None
+
+    handshake_data = data[TLS_RECORD_HEADER_LEN:TLS_RECORD_HEADER_LEN + record_len]
+    if len(handshake_data) < TLS_HANDSHAKE_HEADER_LEN:
+        raise ValueError("Truncated TLS handshake message")
+
+    handshake_type = handshake_data[0]
+    handshake_len = int.from_bytes(handshake_data[1:4], "big") # did not use struct, too odd a size
+
+    if handshake_type != TLS_HANDSHAKE_TYPE_CLIENT_HELLO:
+        return None
+
+    client_hello_body = handshake_data[TLS_HANDSHAKE_HEADER_LEN:TLS_HANDSHAKE_HEADER_LEN + handshake_len]
+    return parse_client_hello(client_hello_body)
+
 def parse_bootp(data):
     if len(data) < BOOTP_HEADER_MIN_LEN:
         raise ValueError("Payload too short for BOOTP")
@@ -1039,6 +1141,11 @@ def analyze_packet(packet, statsv4, statsv6):
             )
             statsv4.dst_port_counts[tcp["dst_port"]] += 1
 
+            # lightens computer workload by doing a "cheaper" check
+            if tcp["payload"][:1] == b"\x16":
+                client_hello = parse_tls_client_hello(tcp["payload"])
+                if client_hello is not None and client_hello["sni_hostname"]:
+                    print(f"  TLS: ClientHello  sni={client_hello['sni_hostname']}")
         elif ip["protocol"] == 17:  # UDP
             udp = parse_udp_header(ip["payload"])
             print(
