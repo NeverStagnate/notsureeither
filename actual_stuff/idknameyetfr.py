@@ -840,21 +840,27 @@ def parse_client_hello(data):
 
     sni_hostname = None
 
-    # extensions are optional but almost all ClientHello have one
+# extensions are optional but almost all ClientHello have one
     if offset + 2 <= len(data):
         (extensions_len,) = struct.unpack(">H", data[offset:offset + 2])
         offset += 2
         extensions_end = offset + extensions_len
 
         while offset < extensions_end:
+            if offset + 4 > len(data):
+                break  # Prevent buffer underflow from malformed or truncated extensions
             ext_type, ext_len = struct.unpack(">HH", data[offset:offset + 4])
             offset += 4
+            
+            if offset + ext_len > len(data):
+                break  # Prevent reading past the end of the packet data
+                
             ext_data = data[offset:offset + ext_len]
             offset += ext_len
 
             if ext_type == TLS_EXTENSION_SERVER_NAME:
                 sni_hostname = parse_sni_extension(ext_data)
-
+                
     return {
         "client_version": client_version,
         "sni_hostname": sni_hostname,
