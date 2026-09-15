@@ -1109,7 +1109,123 @@ class PacketStats:
     def __bool__(self):
         return bool(self.protocol_counts) or bool(self.src_ip_counts) or bool(self.dst_ip_counts) or bool(self.dst_port_counts) or bool(self.bytes_by_src_ip)
 
-def analyze_packet(packet, statsv4, statsv6):
+# counts the packets that have the same 2 endpoints
+class FlowTracker:
+    def __init__(self):
+        self.flows = {}  # creates one entry for every "flow"
+
+    def _make_key(self, proto, ip_a, port_a, ip_b, port_b):
+        endpoint_a = (ip_a, port_a)
+        endpoint_b = (ip_b, port_b)
+        if endpoint_a <= endpoint_b:
+            return (proto, endpoint_a, endpoint_b)
+        return (proto, endpoint_b, endpoint_a)
+
+    def _tcp_state(self, flags_seen):
+        if "RST" in flags_seen:
+            return "RESET"
+        if "FIN" in flags_seen:
+            return "CLOSING"
+        if "SYN" in flags_seen and "ACK" in flags_seen:
+            return "ESTABLISHED"
+        if "SYN" in flags_seen:
+            return "SYN_SENT"
+        return "ACTIVE"
+
+    def record(self, proto, src_ip, src_port, dst_ip, dst_port, num_bytes, timestamp, tcp_flags=None):
+        key = self._make_key(proto, src_ip, src_port, dst_ip, dst_port)
+
+        if key not in self.flows:
+            self.flows[key] = {
+                "proto": proto,
+                "endpoints": (key[1], key[2]),
+                "packet_count": 0,
+                "byte_count": 0,
+                "first_seen": timestamp,
+                "last_seen": timestamp,
+                "tcp_flags_seen": set(),
+                "state": "ACTIVE",
+            }
+
+        flow = self.flows[key]
+        flow["packet_count"] += 1
+        flow["byte_count"] += num_bytes
+        flow["last_seen"] = timestamp
+
+        if tcp_flags:
+            flow["tcp_flags_seen"] |= tcp_flags # bitwise OR
+            flow["state"] = self._tcp_state(flow["tcp_flags_seen"])
+
+def handle_transport_layer(payload, protocol_num, ip_version, src_ip, dst_ip, stats, flow_tracker, timestamp, packet_opl):
+    # TCP/UDP/DNS/TLS parsing, ip blind
+    # returns none if ICMPv4 or v6 - those are different, ip specific, protocols
+    
+    protocol_label = None
+
+    if protocol_num == 6:  # TCP
+        tcp = parse_tcp_header(payload)
+        print(
+            f"  TCP: port {tcp['src_port']} -> {tcp['dst_port']}  "
+            f"flags=[{tcp['flags_summary']}]  "
+            f"seq={tcp['seq_num']}  ack={tcp['ack_num']}"
+        )
+        stats.dst_port_counts[tcp["dst_port"]] += 1
+
+        seen_flags = {name for name, is_set in tcp["flags"].items() if is_set}
+        flow_tracker.record(
+            "TCP", src_ip, tcp["src_port"], dst_ip, tcp["dst_port"],
+            packet_opl, timestamp, tcp_flags=seen_flags,
+        )
+
+        # quick check to increase performance
+        if tcp["payload"][:1] == b"\x16":
+            client_hello = parse_tls_client_hello(tcp["payload"])
+            if client_hello is not None and client_hello["sni_hostname"]:
+                print(f"  TLS: ClientHello  sni={client_hello['sni_hostname']}")
+
+    elif protocol_num == 17:  # UDP
+        udp = parse_udp_header(payload)
+        print(
+            f"  UDP: port {udp['src_port']} -> {udp['dst_port']}  "
+            f"length={udp['length']}"
+        )
+        stats.dst_port_counts[udp["dst_port"]] += 1
+        flow_tracker.record(
+            "UDP", src_ip, udp["src_port"], dst_ip, udp["dst_port"],
+            packet_opl, timestamp,
+        )
+
+        if udp["src_port"] == 53 or udp["dst_port"] == 53:  # DNS
+            dns = parse_dns_message(udp["payload"])
+            direction = "Response" if dns["is_response"] else "Query"
+            print(f"  DNS: {direction}  id={dns['id']}  rcode={dns['rcode']}")
+            for q in dns["questions"]:
+                print(f"    Q: {q['name']} (type={q['type_name']})")
+            for a in dns["answers"]:
+                print(f"    A: {a['name']} -> {a['rdata']} (type={a['type_name']}, ttl={a['ttl']})")
+            protocol_label = "DNS"
+
+        if ip_version == 4 and (udp["src_port"], udp["dst_port"]) in [(67, 68), (68, 67)]:  # DHCP
+            analyze_dhcp(udp['payload'])
+            protocol_label = "DHCP"
+        elif ip_version == 6 and (udp["src_port"], udp["dst_port"]) in [(546, 547), (547, 546)]:  # DHCPv6
+            analyze_dhcpv6(udp['payload'])
+            protocol_label = "DHCPv6"
+
+    elif ip_version == 4 and protocol_num == 1:  # ICMP
+        icmp = parse_icmp_header(payload)
+        print(
+            f"  ICMP: {icmp['type_name']} (type={icmp['type']}, code={icmp['code']})  "
+            f"id={icmp['identifier']}  seq={icmp['sequence']}"
+        )
+
+    elif ip_version == 6 and protocol_num == 58:  # ICMPv6
+        icmpv6 = parse_icmpv6_header(payload)
+        print(f"  ICMPv6: type={icmpv6['type']} ({icmpv6['type_name']}) code={icmpv6['code']}")
+
+    return protocol_label
+
+def analyze_packet(packet, statsv4, statsv6, flow_tracker):
     print(
         f"Packet #{packet['number']:<4} "
         f"timestamp={packet['timestamp']}.{packet['timestamp_p']:06d}  "
@@ -1124,6 +1240,9 @@ def analyze_packet(packet, statsv4, statsv6):
     )
 
     protocol_label = eth["ethertype_name"]
+    # real elapsed time in seconds, built from the pcap packet timestamp -
+    # needed for flow duration
+    timestamp = packet["timestamp"] + packet["timestamp_p"] / 1_000_000
 
     if eth["ethertype"] == 0x0800:  # IPv4
         ip = parse_ip_header(eth["payload"])
@@ -1138,48 +1257,12 @@ def analyze_packet(packet, statsv4, statsv6):
         statsv4.dst_ip_counts[ip["dst_ip"]] += 1
         statsv4.bytes_by_src_ip[ip["src_ip"]] += packet["opl"]
 
-        if ip["protocol"] == 6:  # TCP
-            tcp = parse_tcp_header(ip["payload"])
-            print(
-                f"  TCP: port {tcp['src_port']} -> {tcp['dst_port']}  "
-                f"flags=[{tcp['flags_summary']}]  "
-                f"seq={tcp['seq_num']}  ack={tcp['ack_num']}"
-            )
-            statsv4.dst_port_counts[tcp["dst_port"]] += 1
-
-            # lightens computer workload by doing a "cheaper" check
-            if tcp["payload"][:1] == b"\x16":
-                client_hello = parse_tls_client_hello(tcp["payload"])
-                if client_hello is not None and client_hello["sni_hostname"]:
-                    print(f"  TLS: ClientHello  sni={client_hello['sni_hostname']}")
-        elif ip["protocol"] == 17:  # UDP
-            udp = parse_udp_header(ip["payload"])
-            print(
-                f"  UDP: port {udp['src_port']} -> {udp['dst_port']}  "
-                f"length={udp['length']}"
-            )
-            statsv4.dst_port_counts[udp["dst_port"]] += 1
-
-            if udp["src_port"] == 53 or udp["dst_port"] == 53:  # DNS
-                dns = parse_dns_message(udp["payload"])
-                direction = "Response" if dns["is_response"] else "Query"
-                print(f"  DNS: {direction}  id={dns['id']}  rcode={dns['rcode']}")
-                for q in dns["questions"]:
-                    print(f"    Q: {q['name']} (type={q['type_name']})")
-                for a in dns["answers"]:
-                    print(f"    A: {a['name']} -> {a['rdata']} (type={a['type_name']}, ttl={a['ttl']})")
-                protocol_label = "DNS"
-
-            if (udp["src_port"], udp["dst_port"]) in [(67, 68), (68, 67)]:  # DHCP
-                analyze_dhcp(udp['payload'])
-                protocol_label = "DHCP"
-
-        elif ip["protocol"] == 1:  # ICMP
-            icmp = parse_icmp_header(ip["payload"])
-            print(
-                f"  ICMP: {icmp['type_name']} (type={icmp['type']}, code={icmp['code']})  "
-                f"id={icmp['identifier']}  seq={icmp['sequence']}"
-            )
+        label = handle_transport_layer(
+            ip["payload"], ip["protocol"], 4, ip["src_ip"], ip["dst_ip"],
+            statsv4, flow_tracker, timestamp, packet["opl"],
+        )
+        if label is not None:
+            protocol_label = label
     
     elif eth["ethertype"] == 0x86DD:  # IPv6
         ip = parse_ipv6_header(eth["payload"])
@@ -1193,40 +1276,12 @@ def analyze_packet(packet, statsv4, statsv6):
         statsv6.dst_ip_counts[abbreviate_ipv6(ip["dst_ip"])] += 1
         statsv6.bytes_by_src_ip[abbreviate_ipv6(ip["src_ip"])] += packet["opl"]
 
-        if next_header == 6:  # TCP
-            tcp = parse_tcp_header(ip["payload"])
-            print(
-                f"  TCP: port {tcp['src_port']} -> {tcp['dst_port']}  "
-                f"flags=[{tcp['flags_summary']}]  "
-                f"seq={tcp['seq_num']}  ack={tcp['ack_num']}"
-            )
-            statsv6.dst_port_counts[tcp["dst_port"]] += 1
-
-        elif next_header == 17:  # UDP
-            udp = parse_udp_header(ip["payload"])
-            print(
-                f"  UDP: port {udp['src_port']} -> {udp['dst_port']}  "
-                f"length={udp['length']}"
-            )
-            statsv6.dst_port_counts[udp["dst_port"]] += 1
-
-            if udp["src_port"] == 53 or udp["dst_port"] == 53:  # DNS
-                dns = parse_dns_message(udp["payload"])
-                direction = "Response" if dns["is_response"] else "Query"
-                print(f"  DNS: {direction}  id={dns['id']}  rcode={dns['rcode']}")
-                for q in dns["questions"]:
-                    print(f"    Q: {q['name']} (type={q['type_name']})")
-                for a in dns["answers"]:
-                    print(f"    A: {a['name']} -> {a['rdata']} (type={a['type_name']}, ttl={a['ttl']})")
-                protocol_label = "DNS"
-
-            if (udp["src_port"], udp["dst_port"]) in [(546, 547), (547, 546)]:
-                analyze_dhcpv6(udp['payload'])
-                protocol_label = "DHCPv6"
-       
-        elif next_header == 58:  # ICMPv6
-            icmpv6 = parse_icmpv6_header(ip["payload"])
-            print(f"  ICMPv6: type={icmpv6['type']} ({icmpv6['type_name']}) code={icmpv6['code']}")
+        label = handle_transport_layer(
+            ip["payload"], next_header, 6, abbreviate_ipv6(ip["src_ip"]), abbreviate_ipv6(ip["dst_ip"]),
+            statsv6, flow_tracker, timestamp, packet["opl"],
+        )
+        if label is not None:
+            protocol_label = label
 
     elif eth["ethertype"] == 0x0806:  # ARP
         arp = parse_arp_packet(eth["payload"])
@@ -1284,6 +1339,33 @@ def print_statsv6_summary(stats):
         print(f"  {port:<6} {count} packets")
 
 
+def print_flow_summary(flow_tracker, limit=10):
+    print()
+    print("-" * 100)
+    print(f"Top {limit} Flows")
+
+    sorted_flows = sorted(
+        flow_tracker.flows.values(),
+        key=lambda f: f["byte_count"],
+        reverse=True
+    )
+
+    for flow in sorted_flows[:limit]:
+        (ip_a, port_a), (ip_b, port_b) = flow["endpoints"]
+        duration = flow["last_seen"] - flow["first_seen"]
+        state_str = f"  state={flow['state']}" if flow["proto"] == "TCP" else ""
+
+        endpoints = f"{ip_a}:{port_a} <-> {ip_b}:{port_b}"
+
+        print(
+            f"  {flow['proto']:<4} "
+            f"{endpoints:<43} "
+            f"{flow['packet_count']:>5} packets  "
+            f"{flow['byte_count']:>8} bytes  "
+            f"duration={duration:>6.3f}s"
+            f"{state_str}"
+        )
+
 def main():
     parser = argparse.ArgumentParser(description="Read and summarize a .pcap file") # displays description when -h or --help is used
     parser.add_argument("filepath", help="Path to the .pcap file") # makes sure this argument exists
@@ -1293,16 +1375,24 @@ def main():
         default=None,
         help="Only process the first N packets (default: all)",
     )
+    parser.add_argument(
+        "-fn", "--flimit",
+        type=int,
+        default=10,
+        help="Only display the top N flows (default: 10)",
+    )
+
     args = parser.parse_args()
 
     packet_count = 0
     statsv4 = PacketStats()
     statsv6 = PacketStats()
+    flow_tracker = FlowTracker()
     for packet in read_pcap_file(args.filepath):
         if args.limit is not None and packet_count >= args.limit:
             print(f"(stopped after --limit {args.limit}; more packets remain in file)")
             break
-        analyze_packet(packet, statsv4, statsv6)
+        analyze_packet(packet, statsv4, statsv6, flow_tracker)
         packet_count += 1
 
     print()
@@ -1311,6 +1401,8 @@ def main():
         print_statsv4_summary(statsv4)
     if statsv6:
         print_statsv6_summary(statsv6)
+    if flow_tracker.flows:
+        print_flow_summary(flow_tracker, args.flimit)
 
 
 if __name__ == "__main__":
